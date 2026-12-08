@@ -54,6 +54,7 @@ from easydiffusion.trajectory_program import MAX_STEPS, TrajectoryProgram
 ENGINE_VERSION = "same-schedule-euler-heun/1"
 SINGLE_LANE_LATENT_EQUIVALENTS = 12
 BRANCHED_LATENT_EQUIVALENTS = 16
+BRANCHED_FP16_LATENT_EQUIVALENTS = 20
 
 
 def estimate_working_set_bytes(shape, itemsize, branch=False):
@@ -68,7 +69,8 @@ def estimate_working_set_bytes(shape, itemsize, branch=False):
         raise ValueError("Trajectory storage requires a nonempty NCHW shape")
     if isinstance(itemsize, bool) or not isinstance(itemsize, Integral) or itemsize not in (2, 4, 8):
         raise ValueError("Trajectory element size must be 2, 4 or 8 bytes")
-    factor = BRANCHED_LATENT_EQUIVALENTS if branch else SINGLE_LANE_LATENT_EQUIVALENTS
+    factor = (BRANCHED_FP16_LATENT_EQUIVALENTS if branch and itemsize == 2 else
+              BRANCHED_LATENT_EQUIVALENTS if branch else SINGLE_LANE_LATENT_EQUIVALENTS)
     return math.prod(shape) * int(itemsize) * factor
 
 
@@ -156,7 +158,28 @@ class _ArrayOps:
         alpha = mask * weight
         # Subtract/add at alpha=1 can round away from the actual donor.
         # Exact hard-mask endpoints matter for neutral/reference comparisons.
-        mixed = current + alpha * (donor - current)
+        if self.dtype == (self.torch.float16 if self.torch is not None else self.module.float16):
+            # Finite opposite-sign fp16 values can overflow donor-current even
+            # when their convex combination is zero. Accumulate in owned
+            # fp32 work buffers; never mutate either lane or the stored mask.
+            if self.torch is not None:
+                mixed, contribution, fraction = current.float(), donor.float(), alpha.float()
+                mixed.mul_(1 - fraction)
+                contribution.mul_(fraction)
+                mixed.add_(contribution)
+                del contribution
+                mixed = mixed.to(dtype=self.dtype)
+            else:
+                mixed = current.astype(self.module.float32)
+                contribution = donor.astype(self.module.float32)
+                fraction = alpha.astype(self.module.float32)
+                mixed *= 1 - fraction
+                contribution *= fraction
+                mixed += contribution
+                del contribution
+                mixed = mixed.astype(self.dtype)
+        else:
+            mixed = (1 - alpha) * current + alpha * donor
         return self.module.where(alpha == 0, current, self.module.where(alpha == 1, donor, mixed))
 
     def rms(self, value, other=None):
@@ -297,6 +320,8 @@ class TrajectoryRunner:
         sigma_ops = _ArrayOps(sigmas)
         if str(sigma_ops.device) != str(self.ops.device):
             raise ValueError("The sigma schedule and latent must use the same device")
+        if sigma_ops.dtype != self.ops.dtype:
+            raise ValueError("Sigma and latent dtypes must match exactly; implicit precision conversion is not qualified")
         if not 2 <= len(sigmas) <= MAX_STEPS + 1 or not sigma_ops.finite(sigmas):
             raise ValueError(f"A finite sigma schedule must contain 1..{MAX_STEPS} updates")
         if sigma_ops.scalar(sigmas[-1]) != 0 or not bool((sigmas[:-1] > sigmas[1:]).all()):
@@ -393,11 +418,15 @@ class TrajectoryRunner:
         noise_scale = self.program.value("noise_scale", update, self.steps, branch=branch)
         gamma = min(churn / self.steps, 2 ** 0.5 - 1)
         sigma, sigma_hat = self.sigmas[i], self.sigmas[i] * (gamma + 1)
-        working = state
         if gamma > 0:
             noise = (self._branch_noise if branch else self._primary_noise).next()
-            working = working + noise * noise_scale * (sigma_hat ** 2 - sigma ** 2) ** 0.5
+            working = state + noise * noise_scale * (sigma_hat ** 2 - sigma ** 2) ** 0.5
             self._require_state(working, f"{lane} churn state")
+        else:
+            # Backend/callback code receives an owned working copy, so an
+            # in-place numerical fault cannot corrupt the committed boundary
+            # that cancellation/non-finite recovery must retain.
+            working = self.ops.clone(state)
         denoised = self._evaluate(working, sigma_hat, lane, "predictor")
         derivative = (working - denoised) / sigma_hat
         self._require_state(derivative, f"{lane} derivative")

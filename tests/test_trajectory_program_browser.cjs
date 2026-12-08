@@ -16,6 +16,11 @@ const server=http.createServer((req,res)=>{
 server.listen(0,"127.0.0.1",()=>{
   const port=server.address().port,url="http://127.0.0.1:"+port+"/tests/fixtures/trajectory-program.html"
   const args=["--headless","--no-sandbox","--disable-gpu","--disable-dev-shm-usage","--no-first-run","--no-default-browser-check","--user-data-dir="+profile,"--virtual-time-budget=12000","--dump-dom",url]
+  if(process.env.FLEXDIFFUSION_BROWSER_SCREENSHOT){
+    const screenshot=path.resolve(process.env.FLEXDIFFUSION_BROWSER_SCREENSHOT)
+    fs.mkdirSync(path.dirname(screenshot),{recursive:true})
+    args.splice(args.length-1,0,"--screenshot="+screenshot,"--window-size=1440,1800")
+  }
   const child=cp.spawn(browser,args,{stdio:["ignore","pipe","pipe"]});let output="",errors=""
   child.stdout.on("data",chunk=>{output+=chunk});child.stderr.on("data",chunk=>{errors+=chunk})
   const timer=setTimeout(()=>{child.kill();},45000)

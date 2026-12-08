@@ -197,8 +197,8 @@ def validate_trajectory_request(request, backend_name=None):
     seed = request.get("seed", 42)
     if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed <= 4294967295:
         raise ValueError("Trajectory generation seed must be an explicit uint32 integer")
-    for field in ("control_image", "init_image_mask", "mask", "ref_images", "use_controlnet_model",
-                  "use_hypernetwork_model", "use_lora_model", "use_text_encoder_model",
+    for field in ("control_image", "init_image_mask", "mask", "ref_images", "controlnet_filter", "use_controlnet_model",
+                  "use_hypernetwork_model", "use_lora_model", "use_text_encoder_model", "use_embeddings_model",
                   "use_face_correction", "use_upscale"):
         if request.get(field):
             raise ValueError(f"Trajectory programs have not qualified {field}; clear it explicitly before running")
@@ -261,6 +261,16 @@ def validate_classic_model(model, cond, uncond, latent):
     return {"model_family": "sd1", "prediction_type": "epsilon", "latent_format": "sd1x_4ch_f8",
             "latent_scale": float(scale), "conditioning_width": 768, "downsample_factor": 8,
             "latent_shape": list(shape), "latent_dtype": str(getattr(latent, "dtype", "unknown"))}
+
+
+def validate_decoded_dimensions(images, width, height):
+    """Refuse incompatible decoders without resizing their output."""
+    expected = (width, height)
+    for image in images:
+        actual = getattr(image, "size", None)
+        if actual != expected:
+            raise ValueError(f"Trajectory decoder returned {actual}; requested {expected}. Resolution changes are refused.")
+    return images
 
 
 def source_fingerprints():

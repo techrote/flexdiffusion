@@ -333,6 +333,7 @@ class TrajectoryProgram(TrajectoryPath):
         return value
 
     def solver_at(self, update, branch=False):
+        update = _integer(update, "Update", 1, MAX_STEPS)
         if branch:
             if self.branch is None:
                 raise ValueError("This trajectory has no branch")

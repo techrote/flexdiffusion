@@ -16,6 +16,36 @@ class PredictionRecorder:
         return self.prediction
 
 
+def require_shared_schedule(plms, ddim, steps):
+    """A shared integer timetable alone does not prove shared latent scaling.
+
+    The selected signal/noise alpha arrays must match exactly. DDIM's eta
+    noise coefficient is intentionally different from PLMS's deterministic
+    coefficient; it is an authored stochastic update, not an alpha conversion.
+    """
+    import torch
+    import numpy as np
+    if list(plms.ddim_timesteps) != list(ddim.ddim_timesteps) or len(plms.ddim_timesteps) != steps:
+        raise ValueError("Sampler mixing requires identical timesteps and actual step counts")
+    for name in ("ddim_alphas", "ddim_alphas_prev", "ddim_sqrt_one_minus_alphas"):
+        first, second = getattr(plms, name, None), getattr(ddim, name, None)
+        # Pinned LDM keeps alpha_prev as a NumPy array while other buffers are
+        # torch tensors. Verify each native representation without converting
+        # between them or moving it to another device/dtype.
+        if isinstance(first, torch.Tensor) and isinstance(second, torch.Tensor):
+            matches = (first.shape == second.shape == (steps,) and first.dtype == second.dtype
+                       and first.is_floating_point() and first.device == second.device and torch.isfinite(first).all()
+                       and torch.isfinite(second).all() and torch.equal(first, second))
+        elif isinstance(first, np.ndarray) and isinstance(second, np.ndarray):
+            matches = (first.shape == second.shape == (steps,) and first.dtype == second.dtype
+                       and np.issubdtype(first.dtype, np.floating) and np.isfinite(first).all()
+                       and np.isfinite(second).all() and np.array_equal(first, second))
+        else:
+            matches = False
+        if not matches:
+            raise ValueError(f"Sampler mixing requires identical finite {name}; no schedule or latent-scale conversion is performed")
+
+
 def sample_mixed(model, params, options, exact, steps, emit):
     import torch
     from sdkit.generate.sampler import default_samplers
@@ -31,8 +61,7 @@ def sample_mixed(model, params, options, exact, steps, emit):
         if exact:
             sampler.make_schedule = instance_function(sampler.make_schedule, make_ddim_timesteps=exact_ldm_timesteps)
         sampler.make_schedule(params['S'], ddim_eta=eta, verbose=False)
-    if list(plms.ddim_timesteps) != list(ddim.ddim_timesteps):
-        raise ValueError("Sampler mixing requires identical timesteps")
+    require_shared_schedule(plms, ddim, steps)
     noise = NoiseMemory(params['x_T'], options.seed, options.noise_memory)
     ddim._bend_noise_active = False
     ddim.p_sample_ddim = instance_function(ddim.p_sample_ddim,
@@ -108,6 +137,7 @@ def sample_mixed(model, params, options, exact, steps, emit):
                  estimate_basis='sampler_mix_update', denoised_label=f'{chosen.upper()} update {iteration} clean estimate',
                  active_sampler=chosen, sampler_iteration=iteration, mix_method=options.mix_method,
                  mix_history=options.mix_history, history_length=history_length, exchange_weight=exchange,
+                 alpha_schedule_verified=True,
                  mix_output=options.mix_output if options.mix_method == 'coupled' else 'shared_latent',
                  eta=options.eta * window if 'ddim' in chosen else 0, noise_seed=options.seed)
     return x

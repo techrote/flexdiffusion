@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui"))
 
 from easydiffusion.trajectory_engine import (
     TrajectoryCancelled, TrajectoryProgramStopped, TrajectoryRunner,
-    estimate_working_set_bytes, planned_model_evaluations, run_trajectory,
+    _ArrayOps, estimate_working_set_bytes, planned_model_evaluations, run_trajectory,
 )
 from easydiffusion.trajectory_execution import ExecutionGuard, TrajectoryBudget
 from easydiffusion.trajectory_program import TrajectoryProgram
@@ -166,6 +166,22 @@ class NumpyTrajectoryTests(unittest.TestCase):
         np.testing.assert_array_equal(result[..., ~mask], primary[..., ~mask])
         self.assertEqual(runner.trace[0]["sigma_out"], self.sigmas[1])
 
+    def test_finite_extreme_latents_have_finite_convex_exchange(self):
+        for dtype, magnitude in ((np.float16, 60000), (np.float32, 2e38), (np.float64, 1e308)):
+            with self.subTest(dtype=dtype):
+                current = np.full((1, 4, 2, 3), magnitude, dtype=dtype)
+                donor = -current
+                original = current.copy()
+                mask = np.ones((1, 1, 2, 3), dtype=dtype)
+                actual = _ArrayOps(current).mix(current, donor, 0.5, mask)
+                self.assertTrue(np.isfinite(actual).all())
+                np.testing.assert_array_equal(actual, np.zeros_like(current))
+                np.testing.assert_array_equal(current, original)
+                np.testing.assert_array_equal(donor, -original)
+                self.assertEqual(actual.dtype, current.dtype)
+        maximum = np.full((1, 4, 2, 3), np.finfo(np.float16).max, dtype=np.float16)
+        np.testing.assert_array_equal(_ArrayOps(maximum).mix(maximum, maximum, 0.2, mask.astype(np.float16)), maximum)
+
     def test_private_noise_repeat_and_seed_difference(self):
         values = {"churn": ramp(1, 9), "noise_seed": 27, "noise_memory": 0.8,
                   "branch": {"after_step": 1, "churn": curve(8), "noise_seed": 6, "exchange": ramp(0, 0.5)}}
@@ -282,6 +298,15 @@ class NumpyTrajectoryTests(unittest.TestCase):
             TrajectoryRunner(model, self.x, [[1.0, 0.0]], self.program())
         self.assertEqual(calls, [])
 
+    def test_mixed_sigma_latent_precision_is_refused_before_inference(self):
+        calls = []
+        def model(x, sigma):
+            calls.append(1)
+            return x
+        with self.assertRaisesRegex(ValueError, "dtypes must match"):
+            TrajectoryRunner(model, self.x.astype(np.float16), self.sigmas.astype(np.float32), self.program())
+        self.assertEqual(calls, [])
+
     def test_latent_format_and_declared_model_family_refusals(self):
         for shape in ((1, 16, 6, 10), (4, 6, 10), (1, 4, 0, 10)):
             with self.subTest(shape=shape), self.assertRaises(ValueError):
@@ -309,6 +334,17 @@ class NumpyTrajectoryTests(unittest.TestCase):
         self.assertEqual(len(runner.trace), 1)
         self.assertEqual(runner.metadata["status"], "stopped")
         self.assertEqual(runner.metadata["model_evaluations"], 2)
+
+    def test_in_place_backend_fault_cannot_corrupt_retained_boundary(self):
+        def model(x, sigma):
+            x.fill(np.nan)
+            return x
+        runner = self.runner(model=model)
+        with self.assertRaises(TrajectoryProgramStopped) as caught:
+            runner.run()
+        np.testing.assert_array_equal(caught.exception.latent, self.x)
+        self.assertTrue(np.isfinite(caught.exception.latent).all())
+        self.assertEqual(runner.completed_steps, 0)
 
     def test_nonfinite_heun_corrector_cannot_commit_predictor(self):
         calls = [0]
@@ -435,7 +471,8 @@ class NumpyTrajectoryTests(unittest.TestCase):
         one = estimate_working_set_bytes(shape, 2, branch=False)
         two = estimate_working_set_bytes(shape, 2, branch=True)
         self.assertEqual(one, math.prod(shape) * 2 * 12)
-        self.assertEqual(two, math.prod(shape) * 2 * 16)
+        self.assertEqual(two, math.prod(shape) * 2 * 20)
+        self.assertEqual(estimate_working_set_bytes(shape, 4, branch=True), math.prod(shape) * 4 * 16)
         data = np.zeros(shape, dtype=np.float32)
         result = run_trajectory(nonlinear_numpy, data, self.sigmas.astype(np.float32),
                                 self.program(branch={"after_step": 0}))
@@ -570,6 +607,31 @@ class NativeTrajectoryEngineTests(unittest.TestCase):
         self.assertFalse(result.requires_grad)
         self.assertTrue(torch.equal(x.detach(), original))
         self.assertEqual(result.shape, original.shape)
+
+    def test_torch_fp16_exchange_does_not_overflow_finite_opposite_states(self):
+        torch = self.torch
+        current = torch.full((1, 4, 2, 3), 60000, dtype=torch.float16)
+        donor = -current
+        mask = torch.ones((1, 1, 2, 3), dtype=torch.float16)
+        actual = _ArrayOps(current).mix(current, donor, 0.5, mask)
+        self.assertTrue(torch.isfinite(actual).all())
+        self.assertTrue(torch.equal(actual, torch.zeros_like(current)))
+        self.assertTrue(torch.equal(current, torch.full_like(current, 60000)))
+        self.assertTrue(torch.equal(_ArrayOps(current).mix(current, donor, 1, mask), donor))
+
+    def test_native_fp16_neutral_preserves_dtype_and_exact_final(self):
+        torch = self.torch
+        for solver in ("euler", "heun"):
+            for seed in (2, 3, 4, 5):
+                with self.subTest(solver=solver, seed=seed):
+                    x, sigmas = self.data(seed=seed, dtype=torch.float16)
+                    expected = self.native[solver](self.model, x.clone(), sigmas, disable=True)
+                    actual = run_trajectory(self.model, x, sigmas, self.program(solver=solver))
+                    self.assertEqual(actual.dtype, torch.float16)
+                    self.assertTrue(torch.equal(actual, expected))
+        x, sigmas = self.data(dtype=torch.float16)
+        with self.assertRaisesRegex(ValueError, "dtypes must match"):
+            run_trajectory(self.model, x, sigmas.float(), self.program())
 
     def test_numpy_and_torch_deterministic_geometry_agree(self):
         x, sigmas = self.data(dtype=self.torch.float64)

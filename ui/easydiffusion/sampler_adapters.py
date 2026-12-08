@@ -48,12 +48,12 @@ def _install_dispatchers():
 
 
 @contextmanager
-def sampling_session(context, collector=None, bend=None, enabled=True, program=None, budget=None, execution_plan=None):
+def sampling_session(context, collector=None, bend=None, enabled=True, program=None, budget=None, execution_plan=None, cancel_check=None):
     if not enabled:
         yield None
         return
     _install_dispatchers()
-    session = SamplerSession(context, collector, bend, program, budget, execution_plan)
+    session = SamplerSession(context, collector, bend, program, budget, execution_plan, cancel_check)
     token = _active.set(session)
     try:
         yield session
@@ -62,13 +62,14 @@ def sampling_session(context, collector=None, bend=None, enabled=True, program=N
 
 
 class SamplerSession:
-    def __init__(self, context, collector=None, bend=None, program=None, budget=None, execution_plan=None):
+    def __init__(self, context, collector=None, bend=None, program=None, budget=None, execution_plan=None, cancel_check=None):
         self.context = context
         self.collector = collector
         self.bend = bend
         self.program = program
         self.budget = budget
         self.execution_plan = execution_plan
+        self.cancel_check = cancel_check
 
     def sample(self, family, original, context, sampler_name=None, noise=None, batch_size=1,
                shape=(), steps=50, cond=None, uncond=None, guidance_scale=0.8, callback=None, **kwargs):
@@ -247,8 +248,8 @@ class SamplerSession:
         def memory_probe():
             return torch.cuda.memory_allocated(noise.device) if noise.device.type == "cuda" else None
 
-        guard = ExecutionGuard(self.budget, cancel=lambda: bool(getattr(self.context, "stop_processing", False)),
-                               memory_probe=memory_probe)
+        cancel_check = self.cancel_check or (lambda: bool(getattr(self.context, "stop_processing", False)))
+        guard = ExecutionGuard(self.budget, cancel=cancel_check, memory_probe=memory_probe)
 
         def on_step(info):
             metadata = {key: value for key, value in info.items()
@@ -260,7 +261,7 @@ class SamplerSession:
             return run_trajectory(
                 guard.wrap_model(wrapped), noise * sigmas[0], sigmas, self.program,
                 extra_args=dict(uncond=uncond, cond=cond, guidance_scale=guidance_scale),
-                callback=on_step, cancel=lambda: bool(getattr(self.context, "stop_processing", False)),
+                callback=on_step, cancel=cancel_check,
                 metadata=self.context.sampling_metadata, identity=identity,
             )
         finally:

@@ -5,7 +5,7 @@ const fs = require("node:fs")
 const path = require("node:path")
 const api = require("../ui/plugins/ui/trajectory-program.plugin.js")
 const copy = value => JSON.parse(JSON.stringify(value))
-const p = () => copy(api.DEFAULT_PROGRAM)
+const p = () => ({...copy(api.DEFAULT_PROGRAM),enabled:true})
 const request = () => ({prompt:"an iridescent mechanical garden",seed:2,width:512,height:512,num_outputs:1,num_inference_steps:30,sampler_name:"euler",use_stable_diffusion_model:"sd-v1-4",trajectory_program:p()})
 const branch = extra => ({after_step:8,...extra})
 const flush = () => new Promise(resolve => setImmediate(resolve))
@@ -151,4 +151,52 @@ test("preset bank is valid, distinct and explicitly unqualified", () => {
     api.validateProgram(recipe.program,recipe.evaluation.steps)
     assert.deepEqual(recipe.evaluation.generation_seeds,[2,3,4,5]);assert.equal(recipe.evaluation.width,512);assert.equal(recipe.evaluation.height,512)
   }
+})
+
+test("rectangular radial masks use actual latent-cell physical aspect and bounded sampling", () => {
+  const m=api.validateMask({kind:"radial",radius:.2,feather:.1})
+  assert(Math.abs(api.maskValue(m,.6,.5,128,64)-api.maskValue(m,.5,.7,128,64))<1e-12)
+  const image=api.maskPreview(m,64,64)
+  assert.equal(image.width,64);assert.equal(image.height,64);assert.equal(image.sampled,false)
+  assert.equal(image.values[0],api.maskValue(m,.5/64,.5/64,64,64))
+  const large=api.maskPreview(m,2048,1024)
+  assert.equal(large.width,128);assert.equal(large.height,64);assert.equal(large.values.length,8192);assert.equal(large.sampled,true)
+})
+test("observation metadata preserves flattened native sigma and sampler identity", () => {
+  const out=api.boundedFrames([{data:"data:image/png;base64,AA==",output_step:5,is_intermediate:true,sigma:.4,active_sampler:"heun",observation_phase:"before_update",metadata:{next_update:6}}],request())
+  assert.equal(out.frames[0].metadata.sigma,.4);assert.equal(out.frames[0].metadata.active_sampler,"heun")
+  assert.equal(out.frames[0].metadata.next_update,6);assert.equal(out.frames[0].metadata.data,undefined)
+})
+test("whole request identity rejects wrong prompt model resolution and budget", () => {
+  const a=api.validateRequest(request()),b=copy(a)
+  b.session_id="another transport";assert.equal(api.requestIdentity(a),api.requestIdentity(b))
+  for(const [key,value]of [["prompt","another scene"],["use_stable_diffusion_model","another model"],["width",1024],["vram_usage_level","high"]]){
+    const c={...a,[key]:value};assert.notEqual(api.requestIdentity(a),api.requestIdentity(c))
+  }
+  const c=copy(a);c.trajectory_budget.max_seconds=42;assert.notEqual(api.requestIdentity(a),api.requestIdentity(c))
+})
+test("sampling provenance and numerical progress survive portable export", () => {
+  const e=api.experiment(request());e.sampling_metadata={source_sha256:{"trajectory_engine.py":"abc"},trace:[{completed_steps:1,sigma:.5}],program_sha256:"def"}
+  e.trajectory_progress={completed_steps:3,next_update:4}
+  assert.deepEqual(api.parseExperiment(JSON.stringify(e)).sampling_metadata,e.sampling_metadata)
+  assert.deepEqual(api.parseExperiment(JSON.stringify(e)).trajectory_progress,e.trajectory_progress)
+})
+test("older recorder and unsupported model modifiers cannot silently combine", () => {
+  const r=request();r.trajectory={enabled:true};assert.throws(()=>api.validateRequest(r),/older trajectory/)
+  delete r.trajectory
+  for(const key of ["use_lora_model","use_hypernetwork_model","use_controlnet_model","use_embeddings_model","use_text_encoder_model"]){
+    const modified={...r,[key]:"unqualified"};assert.throws(()=>api.validateRequest(modified),/unmodified/)
+  }
+})
+test("unicode trajectory names obey the same codepoint limit as Python", () => {
+  assert.equal(api.validateProgram({...p(),name:"🌱".repeat(80)},30).name.length,160)
+  assert.throws(()=>api.validateProgram({...p(),name:"🌱".repeat(81)},30))
+})
+
+test("schema default is disabled while explicit authored requests opt in", () => {
+  assert.equal(api.validateProgram({},30).enabled,false)
+  const r=request();r.trajectory_program={};assert.throws(()=>api.validateRequest(r),/Enable/)
+  r.trajectory_program=p();r.tiling="none";assert.equal(api.validateRequest(r).tiling,"none")
+  for(const key of ["use_face_correction","use_upscale"]){const modified={...r,[key]:"enabled"};assert.throws(()=>api.validateRequest(modified),/postprocessing/)}
+  assert.throws(()=>api.validateRequest({...r,scheduler_name:"karras"}),/native sigma/)
 })

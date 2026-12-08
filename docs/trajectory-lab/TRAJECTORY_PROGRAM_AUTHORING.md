@@ -130,6 +130,14 @@ new 0–1 clock at the fork. The branch's exchange is zero before it exists.
 Churn zero is a meaningful no-added-noise control; a private noise seed does not
 replace the requested generation seed.
 
+Noise memory uses a private Gaussian AR(1) stream on active churn draws. With
+memory \(\rho\), the new field combines \(\rho z_{k-1}\) with
+\(\sqrt{1-\rho^2}\,\epsilon_k\). Fresh draws begin with unit marginal
+variance; the coefficients preserve that marginal variance in expectation while
+intentionally changing temporal correlation. No per-sample renormalization is
+performed. Memory one reuses the first field exactly. A second path owns its own
+random stream; equal seeds can intentionally produce correlated streams.
+
 ### Minimal worked program
 
 This program forks after update 8. The primary remains Euler. A Heun continuation
@@ -287,6 +295,16 @@ convex bounds, one-step semantics, handoff/fork boundaries, stable canonical
 identity, exact mask endpoints, radial geometry on rectangular grids, owned
 mask arrays, allocation refusal, recipe-bank validity, CLI plans and atomic
 output replacement.
+
+The separate [Python/JavaScript comparison gate](../../tests/test_trajectory_cross_language.py)
+also requires Node. It runs the actual browser helper against the backend's
+authoring model: 128 mask samples on square/rectangular grids, all 360 updates
+in the twelve preset timelines, disabled defaults and representative invalid
+requests. Missing Node fails the gate instead of skipping it.
+
+```powershell
+python -m unittest discover -s tests -p test_trajectory_cross_language.py -v
+```
 
 The engine and HTTP tests separately qualify actual solver equations, state
 ownership, local RNG isolation, same-sigma exchange, cancellation, numerical

@@ -115,7 +115,7 @@ class RenderTask(Task):
                 self.task_data.enable_vae_tiling = True
 
             if advice.recommended != advice.requested:
-                if getattr(backend, "__name__", config.get("backend")) in ("ed_classic", "ed_diffusers"):
+                if getattr(backend, "__name__", config.get("backend")).rsplit(".", 1)[-1] in ("ed_classic", "ed_diffusers"):
                     self.task_data.vram_usage_level = advice.recommended
                     log.info(
                         f"Auto VRAM safety: {advice.requested} -> {advice.recommended} "
@@ -385,6 +385,12 @@ def generate_images_internal(
     if program and program.get("enabled"):
         if not capabilities.get("trajectory_program", False):
             raise RuntimeError("The selected backend does not support trajectory programs")
+        def trajectory_cancel():
+            # This closure belongs to this RenderTask. Probe it before and after
+            # every predictor/corrector, including work after the last callback.
+            step_callback()
+            return bool(context.stop_processing)
+        generate_kwargs["trajectory_cancel"] = trajectory_cancel
     else:
         # Idle experiments never change a backend's ordinary request signature.
         generate_kwargs.pop("trajectory_program", None)

@@ -11,7 +11,7 @@ import numpy as np
 from easydiffusion.trajectory_program import TrajectoryProgram
 from easydiffusion.trajectory_execution import (
     ExecutionGuard, TrajectoryBudget, TrajectoryExecutionStopped,
-    capture_frame_count, plan_execution, validate_classic_model, validate_trajectory_request,
+    capture_frame_count, plan_execution, validate_classic_model, validate_decoded_dimensions, validate_trajectory_request,
 )
 
 
@@ -112,14 +112,21 @@ class ExecutionAdmissionTests(unittest.TestCase):
                 validate_trajectory_request({**request(), **change}, "ed_classic")
 
     def test_unqualified_features_refused_explicitly(self):
-        for field in ("control_image", "init_image_mask", "mask", "ref_images", "use_controlnet_model",
-                      "use_hypernetwork_model", "use_lora_model", "use_text_encoder_model",
+        for field in ("control_image", "init_image_mask", "mask", "ref_images", "controlnet_filter", "use_controlnet_model",
+                      "use_hypernetwork_model", "use_lora_model", "use_text_encoder_model", "use_embeddings_model",
                       "use_face_correction", "use_upscale", "init_image", "tiling"):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 validate_trajectory_request({**request(), field: "nonempty"}, "ed_classic")
         for field in ("circuit_bend", "trajectory"):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 validate_trajectory_request({**request(), field: {"enabled": True}}, "ed_classic")
+
+    def test_decoder_must_preserve_requested_resolution(self):
+        image = SimpleNamespace(size=(768, 512))
+        self.assertEqual(validate_decoded_dimensions([image], 768, 512), [image])
+        for actual in ((512, 768), (384, 256), None):
+            with self.subTest(actual=actual), self.assertRaisesRegex(ValueError, "decoder returned.*requested"):
+                validate_decoded_dimensions([SimpleNamespace(size=actual)], 768, 512)
 
     def model(self):
         return SimpleNamespace(parameterization="eps", channels=4, scale_factor=0.18215,

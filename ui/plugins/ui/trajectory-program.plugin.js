@@ -7,7 +7,7 @@
   const clone = v => JSON.parse(JSON.stringify(v))
   const constant = v => ({ interpolation: "linear", points: [{ at: 0, value: v }] })
   const DEFAULT_MASK = { kind: "uniform", axis: "x", start: .25, end: .75, center_x: .5, center_y: .5, radius: .35, feather: .15, invert: false }
-  const DEFAULT_PROGRAM = { version: 1, enabled: true, name: "Untitled trajectory", solver: "euler", handoffs: [], churn: constant(0), noise_scale: constant(1), noise_seed: 0, noise_memory: 0, branch: null }
+  const DEFAULT_PROGRAM = { version: 1, enabled: false, name: "Untitled trajectory", solver: "euler", handoffs: [], churn: constant(0), noise_scale: constant(1), noise_seed: 0, noise_memory: 0, branch: null }
   const DEFAULT_BUDGET = { max_latent_mib: 128, max_capture_mib: 32, max_preview_frames: 12, max_model_evaluations: 256, max_seconds: 300 }
   function object(v, label) { if (!v || typeof v !== "object" || Array.isArray(v)) throw Error(label + " must be an object"); return v }
   function keys(v, allowed, label) { object(v, label); for (const key of Object.keys(v)) if (!allowed.includes(key)) throw Error("Unknown " + label + " field: " + key) }
@@ -49,13 +49,23 @@
     boolean(v.invert, "Mask inversion"); return v
   }
   const smooth = x => { const t = Math.min(1, Math.max(0, x)); return t * t * (3 - 2 * t) }
-  function maskValue(mask, x, y) {
+  function maskValue(mask, x, y, latentWidth = 1, latentHeight = 1) {
     const c = mask.axis === "x" ? x : y
     let v = 1
     if (mask.kind === "linear") v = smooth((c - mask.start) / (mask.end - mask.start))
-    if (mask.kind === "radial") { const d = Math.hypot(x - mask.center_x, y - mask.center_y) - mask.radius; v = d <= 0 ? 1 : mask.feather ? 1 - smooth(d / mask.feather) : 0 }
+    if (mask.kind === "radial") { const shortest = Math.min(latentWidth, latentHeight); const d = Math.hypot((x - mask.center_x) * latentWidth / shortest, (y - mask.center_y) * latentHeight / shortest) - mask.radius; v = d <= 0 ? 1 : mask.feather ? 1 - smooth(d / mask.feather) : 0 }
     if (mask.kind === "band") { const d = Math.max(mask.start - c, c - mask.end, 0); v = d === 0 ? 1 : mask.feather ? 1 - smooth(d / mask.feather) : 0 }
     return mask.invert ? 1 - v : v
+  }
+  function maskPreview(mask, latentWidth, latentHeight, maximumSide = 128) {
+    number(latentWidth,1,2048,"Latent width",true);number(latentHeight,1,2048,"Latent height",true)
+    const scale=Math.min(1,maximumSide/Math.max(latentWidth,latentHeight)),width=Math.max(1,Math.round(latentWidth*scale)),height=Math.max(1,Math.round(latentHeight*scale))
+    const values=[]
+    for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+      const ix=Math.min(latentWidth-1,Math.floor((x+.5)*latentWidth/width)),iy=Math.min(latentHeight-1,Math.floor((y+.5)*latentHeight/height))
+      values.push(maskValue(mask,(ix+.5)/latentWidth,(iy+.5)/latentHeight,latentWidth,latentHeight))
+    }
+    return {width,height,values,latent_width:latentWidth,latent_height:latentHeight,sampled:width!==latentWidth||height!==latentHeight}
   }
   function validateHandoffs(input, steps, after = 0) {
     const v = input === undefined ? [] : clone(input)
@@ -74,7 +84,7 @@
     keys(p, Object.keys(DEFAULT_PROGRAM), "trajectory program")
     if (p.version !== 1) throw Error("Unsupported trajectory program version")
     boolean(p.enabled, "Program enabled")
-    if (typeof p.name !== "string" || !p.name.trim() || p.name.length > 80) throw Error("Trajectory name needs 1–80 characters")
+    if (typeof p.name !== "string" || !p.name.trim() || Array.from(p.name).length > 80) throw Error("Trajectory name needs 1–80 characters")
     choice(p.solver, ["euler", "heun"], "primary solver")
     p.handoffs = validateHandoffs(p.handoffs, steps)
     p.churn = validateCurve(p.churn, 0, 100, "Churn", 0); p.noise_scale = validateCurve(p.noise_scale, 0, 4, "Noise scale", 1)
@@ -125,6 +135,10 @@
     if (backend !== "ed_classic") throw Error("Trajectory authoring requires the classic SD1.x backend")
     if (["init_image","init_image_mask","mask","control_image"].some(k => !!r[k]) || r.ref_images?.length) throw Error("Trajectory authoring supports plain txt2img only")
     if (r.circuit_bend?.enabled) throw Error("Turn off Circuit bend before enabling a trajectory program")
+    if (r.trajectory?.enabled) throw Error("Turn off the older trajectory artifact recorder for an authored trajectory")
+    if (["use_lora_model","use_hypernetwork_model","use_controlnet_model","controlnet_filter","use_embeddings_model","use_text_encoder_model"].some(k=>Array.isArray(r[k])?r[k].some(Boolean):!!r[k]) || (r.tiling && r.tiling !== "none")) throw Error("Trajectory authoring currently requires an unmodified classic SD1.x model")
+    if(r.scheduler_name && r.scheduler_name!=="simple")throw Error("Trajectory authoring uses the exact native sigma schedule")
+    if(["use_face_correction","use_upscale"].some(k=>Array.isArray(r[k])?r[k].some(Boolean):!!r[k]))throw Error("Disable postprocessing for source-exact trajectory evaluation")
     number(r.seed,0,4294967295,"Generation seed",true)
     if (r.used_random_seed) throw Error("Use an explicit generation seed")
     for (const k of ["width","height"]) number(r[k],64,16384,k,true)
@@ -139,11 +153,21 @@
   function experiment(request,backend = "ed_classic") { return { schema: SCHEMA, qualification: "experimental; model imagery requires hardware evaluation", request: validateRequest(request,backend) } }
   function parseExperiment(text,backend = "ed_classic") {
     if (typeof text !== "string" || new TextEncoder().encode(text).byteLength > MAX_FILE_BYTES) throw Error("Experiment JSON exceeds 1 MiB")
-    const e = JSON.parse(text); keys(e,["schema","qualification","request","observations"],"experiment")
+    const e = JSON.parse(text); keys(e,["schema","qualification","request","observations","sampling_metadata","trajectory_progress"],"experiment")
     if (e.schema !== SCHEMA) throw Error("Unsupported experiment file version")
     e.request = validateRequest(e.request,backend)
     if (e.observations !== undefined && (!Array.isArray(e.observations) || e.observations.length > MAX_FRAMES)) throw Error("Invalid bounded observations")
+    if(e.sampling_metadata!==undefined)object(e.sampling_metadata,"Sampling metadata")
+    if(e.trajectory_progress!==undefined)object(e.trajectory_progress,"Trajectory progress")
     return e
+  }
+  function requestIdentity(request) {
+    const sort=value=>{
+      if(Array.isArray(value))return value.map(sort)
+      if(value&&typeof value==="object")return Object.fromEntries(Object.keys(value).sort().filter(k=>!["session_id","request_id"].includes(k)).map(k=>[k,sort(value[k])]))
+      return value
+    }
+    return JSON.stringify(sort(request))
   }
   function requestForWorkspace(task,options) {
     delete task.reqBody.trajectory_program; delete task.reqBody.trajectory_budget
@@ -174,7 +198,7 @@
     const valid=outputs.filter(o=>o && typeof(o.data||o.path)==="string")
     const kept=valid.length<=maximum?valid:[...valid.slice(0,maximum-1),valid[valid.length-1]]
     return {frames:kept.map((o,i)=>({src:o.data||o.path,step:Number(o.output_step??o.step??(o.is_intermediate?i+1:request.num_inference_steps)),
-      representation:o.intermediate_representation||(o.is_intermediate?"denoised":"final"),metadata:clone(o.sampling_metadata||o.metadata||{}),status:o.sampling_status||"unknown"})),omitted:valid.length-kept.length}
+      representation:o.intermediate_representation||(o.is_intermediate?"denoised":"final"),metadata:clone({...o.sampling_metadata,...o.metadata,...Object.fromEntries(Object.entries(o).filter(([key])=>!["data","path","path_abs","sampling_metadata","metadata"].includes(key)))}),status:o.sampling_status||"unknown"})),omitted:valid.length-kept.length}
   }
   function safePreviewSource(source,origin) {
     if(typeof source!=="string")throw Error("Missing preview source")
@@ -193,7 +217,7 @@
     storage.setItem(STORAGE_KEY,text);return saved
   }
   const API={SCHEMA,PRESET_SCHEMA,STORAGE_KEY,MAX_FILE_BYTES,MAX_FRAMES,MAX_RUNS,MAX_SAVED,DEFAULT_PROGRAM,DEFAULT_MASK,DEFAULT_BUDGET,
-    validateProgram,validateRequest,validateCurve,validateMask,validateBudget,curveValue,maskValue,timeline,parsePoints,parseHandoffs,
+    validateProgram,validateRequest,validateCurve,validateMask,validateBudget,curveValue,maskValue,maskPreview,timeline,parsePoints,parseHandoffs,requestIdentity,
     experiment,parseExperiment,requestForWorkspace,LatestPreview,boundedFrames,safePreviewSource,saveLocal}
   root.__flexDiffusionTrajectoryProgramTest=API
   if(typeof module!=="undefined"&&module.exports)module.exports=API
@@ -242,8 +266,8 @@
     const intent=paragraph("",panel);fields.intent=intent
     const graph=document.createElement("canvas");graph.id="trajectory_program_graph";graph.width=600;graph.height=130;graph.style.cssText="width:100%;max-width:600px;background:#171c24";graph.setAttribute("aria-label","Trajectory parameter curves");panel.append(graph);fields.graph=graph
     field("update","Inspect planned update","range",null,panel);fields.update.min=1
-    const updateLabel=paragraph("",panel);fields.update_label=updateLabel
-    const maskCanvas=document.createElement("canvas");maskCanvas.width=64;maskCanvas.height=64;maskCanvas.id="trajectory_program_mask_preview";maskCanvas.style.cssText="width:128px;height:128px;image-rendering:pixelated";maskCanvas.setAttribute("aria-label","Spatial exchange weight preview");panel.append(maskCanvas);fields.mask_preview=maskCanvas
+    const updateLabel=paragraph("",panel);updateLabel.id="trajectory_program_update_label";fields.update_label=updateLabel
+    const maskCanvas=document.createElement("canvas");maskCanvas.width=64;maskCanvas.height=64;maskCanvas.id="trajectory_program_mask_preview";maskCanvas.style.cssText="width:128px;height:128px;image-rendering:pixelated";maskCanvas.setAttribute("aria-label","Spatial exchange weights sampled at actual latent grid cell centers");panel.append(maskCanvas);fields.mask_preview=maskCanvas
     const cost=paragraph("",panel);fields.cost=cost
     const limits=details("Explicit execution limits",panel)
     for(const [k,v]of Object.entries(DEFAULT_BUDGET))field(k,k.replaceAll("_"," "),"number",null,limits).value=v
@@ -262,7 +286,7 @@
     button("cancel","Cancel this render",cancelRender,inspector).disabled=true
     button("clear","Clear inspector",clearInspector,inspector)
     field("frame","Captured frame","range",null,inspector);fields.frame.min=0;fields.frame.max=0;fields.frame.value=0;fields.frame.disabled=true
-    fields.frame_label=paragraph("",inspector)
+    fields.frame_label=paragraph("",inspector);fields.frame_label.id="trajectory_program_frame_label"
     fields.image=document.createElement("div");fields.image.id="trajectory_program_image";inspector.append(fields.image)
     fields.observation=document.createElement("pre");fields.observation.id="trajectory_program_observation";fields.observation.style.cssText="white-space:pre-wrap;max-height:220px;overflow:auto";inspector.append(fields.observation)
     paragraph("Only received observations appear here. One frame decodes at a time. The inspector retains at most 64 frame references per run and six runs. Its cap never changes server capture requests. Clear releases this inspector; the ordinary gallery is unchanged.",inspector)
@@ -272,7 +296,7 @@
     function numeric(k){return fields[k].value.trim()===""?NaN:Number(fields[k].value)}
     function readBudget(){return validateBudget(Object.fromEntries(Object.keys(DEFAULT_BUDGET).map(k=>[k,numeric(k)])))}
     function read(){
-      const p={...clone(DEFAULT_PROGRAM),name:fields.name.value,solver:fields.solver.value,handoffs:parseHandoffs(fields.handoffs.value,Number(steps.value)),noise_seed:numeric("noise_seed"),noise_memory:numeric("noise_memory")}
+      const p={...clone(DEFAULT_PROGRAM),enabled:true,name:fields.name.value,solver:fields.solver.value,handoffs:parseHandoffs(fields.handoffs.value,Number(steps.value)),noise_seed:numeric("noise_seed"),noise_memory:numeric("noise_memory")}
       for(const k of ["churn","noise_scale"])p[k]=parsePoints(fields[k].value,fields[k+"_interpolation"].value,0,k==="churn"?100:4,k)
       if(fields.branch_enabled.checked){
         const b={after_step:numeric("after_step"),solver:fields.branch_solver.value,noise_seed:numeric("branch_noise_seed"),noise_memory:numeric("branch_noise_memory"),mask:{}}
@@ -310,7 +334,13 @@
       }
       const x=8+(u.update-1)/Math.max(1,total-1)*584;context.beginPath();context.strokeStyle="#ffffff80";context.moveTo(x,0);context.lineTo(x,130);context.stroke()
       maskCanvas.hidden=!p.branch
-      if(p.branch){const mc=maskCanvas.getContext("2d"),image=mc.createImageData(64,64);for(let y=0;y<64;y++)for(let x=0;x<64;x++){const v=Math.round(255*maskValue(p.branch.mask,x/63,y/63));image.data.set([v,v,v,255],(y*64+x)*4)}mc.putImageData(image,0,0)}
+      if(p.branch){
+        const request=originalRequest(),width=Number(request.reqBody.width)/8,height=Number(request.reqBody.height)/8,previewMask=maskPreview(p.branch.mask,width,height)
+        maskCanvas.width=previewMask.width;maskCanvas.height=previewMask.height;maskCanvas.style.height=(128*previewMask.height/previewMask.width)+"px"
+        const mc=maskCanvas.getContext("2d"),image=mc.createImageData(previewMask.width,previewMask.height)
+        previewMask.values.forEach((weight,i)=>{const v=Math.round(255*weight);image.data.set([v,v,v,255],i*4)});mc.putImageData(image,0,0)
+        maskCanvas.title=(previewMask.sampled?"Sampled ":"Exact ")+width+" × "+height+" latent-cell mask"
+      }
       const evaluations=updates.reduce((n,q)=>n+(q.solver==="heun"&&q.update<total?2:1)+(q.branch_solver?(q.branch_solver==="heun"&&q.update<total?2:1):0),0)
       cost.textContent="Planned denoiser evaluations: "+evaluations+". Orange: churn / 100; blue: noise scale / 4; pink: exchange. "+(p.branch?"The region weights a compatible latent exchange; model attention is not spatially isolated. ":"")+"Requested resolution and generation seed remain unchanged."
     }
@@ -346,8 +376,11 @@
     }
     function exportExperiment(){
       const e=currentExperiment(),run=runs.get(currentRun)
-      if(run && JSON.stringify(run.request.trajectory_program)===JSON.stringify(e.request.trajectory_program) && run.request.seed===e.request.seed)
+      if(run && requestIdentity(run.request)===requestIdentity(e.request)) {
         e.observations=run.frames.map(({step,representation,metadata,status})=>({step,representation,metadata,status}))
+        if(run.samplingMetadata)e.sampling_metadata=clone(run.samplingMetadata)
+        if(run.progress)e.trajectory_progress=clone(run.progress)
+      }
       const blob=new Blob([JSON.stringify(e,null,2)],{type:"application/json"})
       if(blob.size>MAX_FILE_BYTES)throw Error("Experiment exceeds 1 MiB")
       const name=e.request.trajectory_program.name.replace(/[^A-Za-z0-9_-]+/g,"-").slice(0,70)+".trajectory.json"
@@ -379,18 +412,23 @@
     function inspect(){
       const run=runs.get(currentRun),frames=run?.frames||[]
       fields.cancel.disabled=!run?.task?.isProcessing||!!run?.cancelled;fields.frame.disabled=!frames.length;fields.frame.max=Math.max(0,frames.length-1)
-      if(!frames.length){preview.clear();fields.image.replaceChildren();fields.frame_label.textContent="No captured frame received";fields.observation.textContent="";return}
+      if(!frames.length){
+        preview.clear();fields.image.replaceChildren();fields.frame_label.textContent=run?.progress?"Numerical trajectory observation received; no decoded frame at this boundary":"No captured frame received"
+        fields.observation.textContent=run?JSON.stringify({trajectory_observation:run.progress||null,sampling_metadata:run.samplingMetadata||null},null,2):"";return
+      }
       const i=Math.min(Number(fields.frame.value)||0,frames.length-1),f=frames[i];fields.frame.value=i
       fields.frame_label.textContent=(i+1)+"/"+frames.length+"; completed boundary "+f.step+"; "+f.representation+(run.omitted?"; "+run.omitted+" references omitted by inspector cap":"")
-      fields.observation.textContent=JSON.stringify({step:f.step,representation:f.representation,status:f.status,...f.metadata},null,2)
+      fields.observation.textContent=JSON.stringify({step:f.step,representation:f.representation,status:f.status,...f.metadata,trajectory_observation:run.progress||null,sampling_metadata:run.samplingMetadata||null},null,2)
       if(workspace()!=="sampler")return
       preview.show(f,image=>{image.alt="Trajectory boundary "+f.step+", "+f.representation;image.style.cssText="display:block;max-width:100%;max-height:480px;width:auto;height:auto";fields.image.replaceChildren(image)},e=>status(e.message))
     }
     function receive(event,complete){
       const {task,reqBody,stepUpdate}=event.detail||{};if(!task||!reqBody?.trajectory_program?.enabled)return
       let key=taskKeys.get(task)
-      if(!key){key=String(++serial);taskKeys.set(task,key);runs.set(key,{task,request:clone(reqBody),frames:[],omitted:0,cancelled:false});while(runs.size>MAX_RUNS)runs.delete(runs.keys().next().value);currentRun=key}
+      if(!key){key=String(++serial);taskKeys.set(task,key);runs.set(key,{task,request:validateRequest(reqBody),frames:[],omitted:0,cancelled:false,progress:null,samplingMetadata:null});while(runs.size>MAX_RUNS)runs.delete(runs.keys().next().value);currentRun=key}
       const run=runs.get(key);if(!run||run.cancelled)return
+      if(stepUpdate?.trajectory_observation)run.progress=clone(stepUpdate.trajectory_observation)
+      if(stepUpdate?.sampling_metadata)run.samplingMetadata=clone(stepUpdate.sampling_metadata)
       const next=boundedFrames(stepUpdate?.output,reqBody)
       if(complete){run.frames=next.frames;run.omitted=next.omitted}
       else if(next.frames[0]){const f=next.frames[0];f.step=Number(stepUpdate.step??f.step);f.representation="live_preview";run.frames=[...run.frames.filter(x=>x.step!==f.step||x.representation!=="live_preview"),f].slice(-MAX_FRAMES)}
