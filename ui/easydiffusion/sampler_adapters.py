@@ -48,12 +48,12 @@ def _install_dispatchers():
 
 
 @contextmanager
-def sampling_session(context, collector=None, bend=None, enabled=True):
+def sampling_session(context, collector=None, bend=None, enabled=True, program=None, budget=None, execution_plan=None, cancel_check=None):
     if not enabled:
         yield None
         return
     _install_dispatchers()
-    session = SamplerSession(context, collector, bend)
+    session = SamplerSession(context, collector, bend, program, budget, execution_plan, cancel_check)
     token = _active.set(session)
     try:
         yield session
@@ -62,13 +62,22 @@ def sampling_session(context, collector=None, bend=None, enabled=True):
 
 
 class SamplerSession:
-    def __init__(self, context, collector=None, bend=None):
+    def __init__(self, context, collector=None, bend=None, program=None, budget=None, execution_plan=None, cancel_check=None):
         self.context = context
         self.collector = collector
         self.bend = bend
+        self.program = program
+        self.budget = budget
+        self.execution_plan = execution_plan
+        self.cancel_check = cancel_check
 
     def sample(self, family, original, context, sampler_name=None, noise=None, batch_size=1,
                shape=(), steps=50, cond=None, uncond=None, guidance_scale=0.8, callback=None, **kwargs):
+        if self.program is not None:
+            self.program.validate_render(sampler_name, steps, classic=family == "kdiff",
+                                         txt2img="init_image_latent" not in kwargs)
+            if self.bend is not None and self.bend.enabled:
+                raise ValueError("Trajectory programs and Circuit Bend cannot run together")
         if sampler_name not in CAPTURE_SAMPLERS or "init_image_latent" in kwargs:
             return original(context, sampler_name, noise, batch_size, shape, steps,
                             cond, uncond, guidance_scale, callback, **kwargs)
@@ -175,6 +184,8 @@ class SamplerSession:
                     else k_samplers.k_diffusion.external.CompVisDenoiser)
         wrapped = k_samplers.DenoiserWrap(denoiser(model))
         sigmas = wrapped.inner_model.get_sigmas(steps)
+        if self.program is not None:
+            return self._trajectory_kdiff(model, wrapped, noise, sigmas, steps, cond, uncond, guidance_scale, emit)
         noise *= sigmas[0]
 
         def on_step(info):
@@ -189,6 +200,72 @@ class SamplerSession:
         if self.bend is not None and self.bend.active:
             return sample_bent(sampler_name=name, options=self.bend, **params)
         return k_samplers.samplers[name](**params)
+
+
+    def _trajectory_kdiff(self, model, wrapped, noise, sigmas, steps, cond, uncond, guidance_scale, emit):
+        import os
+        import torch
+        from importlib.metadata import PackageNotFoundError, version
+        from easydiffusion.trajectory_execution import (
+            ExecutionGuard, plan_execution, source_fingerprints, validate_classic_model,
+        )
+        from easydiffusion.trajectory_engine import run_trajectory
+
+        identity = validate_classic_model(model, cond, uncond, noise)
+        if self.execution_plan is None:
+            raise ValueError("Trajectory programs require an admitted execution plan")
+        if list(noise.shape) != self.execution_plan["latent_shape"]:
+            raise ValueError("The model produced a latent layout different from the requested resolution")
+        # Recheck using the actual loaded tensor element size before allocating
+        # branch buffers. This neither resizes nor reformats the latent.
+        actual_plan = plan_execution(
+            width=self.execution_plan["width"], height=self.execution_plan["height"],
+            steps=steps, program=self.program, budget=self.budget,
+            output_after_step=self.collector.start_step if self.collector else None,
+            representation=self.collector.representation if self.collector else "both",
+            itemsize=noise.element_size(),
+        )
+        model_path = str((getattr(self.context, "model_paths", {}) or {}).get("stable-diffusion", ""))
+        identity.update(model_path=model_path, model_class=type(model).__qualname__)
+        model_file = {"path": model_path, "sha256": None, "hash_status": "record full checkpoint SHA-256 in evaluator campaign"}
+        if model_path and os.path.isfile(model_path):
+            stat = os.stat(model_path)
+            model_file.update(bytes=stat.st_size, mtime_ns=stat.st_mtime_ns)
+        versions = {}
+        for package in ("torch", "sdkit", "k-diffusion", "numpy"):
+            try:
+                versions[package] = version(package)
+            except PackageNotFoundError:
+                versions[package] = "unavailable"
+        self.context.sampling_metadata.update(
+            trajectory_program=self.program.to_dict(),
+            trajectory_execution_plan=actual_plan,
+            model_contract=identity, model_file=model_file, runtime_versions=versions,
+            source_sha256=source_fingerprints(),
+            sigmas=[float(value) for value in sigmas.detach().cpu().tolist()],
+            preview_policy="numerical progress during sampling; bounded image decode after sampling",
+        )
+        def memory_probe():
+            return torch.cuda.memory_allocated(noise.device) if noise.device.type == "cuda" else None
+
+        cancel_check = self.cancel_check or (lambda: bool(getattr(self.context, "stop_processing", False)))
+        guard = ExecutionGuard(self.budget, cancel=cancel_check, memory_probe=memory_probe)
+
+        def on_step(info):
+            metadata = {key: value for key, value in info.items()
+                        if key not in ("x", "i", "denoised", "sigma", "sigma_hat")}
+            emit(info["x"], info["i"], info["denoised"],
+                 sigma=_scalar(info["sigma"]), sigma_hat=_scalar(info["sigma_hat"]), **metadata)
+
+        try:
+            return run_trajectory(
+                guard.wrap_model(wrapped), noise * sigmas[0], sigmas, self.program,
+                extra_args=dict(uncond=uncond, cond=cond, guidance_scale=guidance_scale),
+                callback=on_step, cancel=cancel_check,
+                metadata=self.context.sampling_metadata, identity=identity,
+            )
+        finally:
+            self.context.sampling_metadata["execution"] = guard.metadata()
 
 
 def exact_ldm_timesteps(ddim_discr_method, num_ddim_timesteps, num_ddpm_timesteps, verbose=False):

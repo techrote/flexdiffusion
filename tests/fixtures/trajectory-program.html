@@ -1,0 +1,100 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Trajectory laboratory browser qualification</title>
+<style>body{background:#20242b;color:#e8edf5;font:14px system-ui;padding:20px}input,select,textarea,button{font:inherit;background:#303944;color:#edf2fa}td{vertical-align:top;padding:8px}details{margin:8px}#results{white-space:pre-wrap}</style></head><body>
+<h1>Trajectory laboratory browser qualification</h1><p>Software fixture. Synthetic Canvas frames only; no model is loaded and no generation request is submitted.</p>
+<nav id="tabs"><button id="tab-main">Generate</button><button id="tab-settings">Settings</button></nav>
+<div id="tab-content-main"><div id="editor"><table>
+<tr><td>Backend</td><td><select id="backend"><option value="ed_classic">Classic</option><option value="ed_diffusers">Diffusers</option></select></td></tr>
+<tr><td>Sampler</td><td><select id="sampler_name"><option value="euler">Euler</option><option value="heun">Heun</option><option value="plms">PLMS</option><option value="ddim">DDIM</option></select></td></tr>
+<tr><td>Steps</td><td><input id="num_inference_steps" value="30" type="number"></td></tr>
+<tr><td>Seed</td><td><input id="seed" value="2" type="number"></td></tr>
+<tr><td>Prompt</td><td><input id="prompt" value="an iridescent mechanical garden"></td></tr>
+</table><div id="init_image_preview_container"></div></div><div id="preview"></div></div>
+<pre id="results" data-status="running">Running browser assertions…</pre>
+<script>
+var taskConfigSetup={taskConfig:{}},queued=[],aborted=[],downloads=[];
+function createTab(options){const tab=document.createElement('button');tab.id='tab-'+options.id;tab.textContent=options.label;document.querySelector('#tabs').append(tab);const content=document.createElement('div');content.id='tab-content-'+options.id;content.innerHTML=options.content;document.body.append(content)}
+function getPrompts(){return [document.querySelector('#prompt').value]}
+function getCurrentUserRequest(){return {seed:Number(document.querySelector('#seed').value),numOutputsTotal:1,batchCount:1,batchesDone:0,reqBody:{prompt:document.querySelector('#prompt').value,seed:Number(document.querySelector('#seed').value),sampler_name:document.querySelector('#sampler_name').value,num_inference_steps:Number(document.querySelector('#num_inference_steps').value),num_outputs:1,width:512,height:512,vram_usage_level:'low',auto_vram_safety:false,use_stable_diffusion_model:'sd-v1-4'}}}
+function restoreTaskToUI(task){for(const k of ['sampler_name','num_inference_steps','seed','prompt'])document.getElementById(k).value=task.reqBody[k]}
+function createTask(task){queued.push(task)}
+function abortTask(task){aborted.push(task);task.isProcessing=false}
+function saveAs(blob,name){downloads.push({blob,name})}
+function selectTab(id){document.dispatchEvent(new CustomEvent('tabClick',{detail:{tab:document.getElementById(id)}}))}
+</script>
+<script src="/ui/media/js/generation-workspaces.js"></script>
+<script src="/ui/plugins/ui/circuit-bend.plugin.js"></script>
+<script src="/ui/plugins/ui/trajectory-program.plugin.js"></script>
+<script>
+(async function(){
+const log=[],out=document.getElementById('results'),sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const assert=(value,message)=>{if(!value)throw Error(message);log.push('PASS '+message)};
+const f=name=>document.getElementById('trajectory_program_'+name);
+const input=(name,value)=>{const e=f(name);if(typeof value==='boolean')e.checked=value;else e.value=value;e.dispatchEvent(new Event('input',{bubbles:true}))};
+try{
+const ui=window.__flexDiffusionTrajectoryProgramUI,api=window.__flexDiffusionTrajectoryProgramTest;
+assert(!!ui,'production trajectory plugin installed');
+assert(getCurrentUserRequest().reqBody.trajectory_program===undefined,'ordinary Generate defaults have no program');
+assert(f('row').style.display==='none','ordinary Generate hides authoring controls');
+input('enabled',true);
+assert(getCurrentUserRequest().reqBody.trajectory_program===undefined,'checkbox cannot bypass ordinary Generate isolation');
+selectTab('tab-sampler-lab');await sleep(10);
+assert(window.__flexDiffusionGenerationWorkspace==='sampler','production workspace routes to Sampler Lab');
+let r=getCurrentUserRequest().reqBody;
+assert(r.trajectory_program.solver==='euler'&&r.seed===2&&r.width===512,'lab payload retains solver seed and dimensions');
+assert(r.vram_usage_level==='low'&&r.auto_vram_safety===false,'explicit GPU policy is preserved');
+input('churn','0:0, 0.4:20, 0.8:0, 1:0');input('noise_scale_interpolation','hold');
+input('branch_enabled',true);input('after_step','8');input('mask_kind','radial');input('exchange','0:0, 0.6:0.4, 1:0');input('exchange_interpolation','smoothstep');
+r=getCurrentUserRequest().reqBody;
+assert(r.trajectory_program.branch.after_step===8&&r.trajectory_program.branch.mask.kind==='radial','fork and spatial region reach actual request');
+assert(r.trajectory_program.noise_scale.interpolation==='hold'&&r.trajectory_program.branch.exchange.interpolation==='smoothstep','independent interpolation modes survive form edits');
+input('update','9');
+assert(f('update_label').textContent.includes('8 completed')&&f('update_label').textContent.includes('branch HEUN'),'interactive timeline shows exact completed-boundary fork');
+assert(!f('mask_preview').hidden,'spatial mask preview is visible for a branch');
+const ctx=f('mask_preview').getContext('2d'),center=ctx.getImageData(32,32,1,1).data[0],corner=ctx.getImageData(0,0,1,1).data[0];
+assert(center>corner,'real Canvas spatial mask has the expected radial region');
+input('max_model_evaluations','80');assert(getCurrentUserRequest().reqBody.trajectory_budget.max_model_evaluations===80,'explicit execution budget reaches request');
+input('churn','0:0, 0:1');let invalid=false;try{getCurrentUserRequest()}catch(e){invalid=true}
+assert(invalid,'invalid current authoring field fails request instead of using stale settings');
+input('churn','0:0, 0.4:20, 1:0');
+const experiment=ui.currentExperiment();ui.loadExperiment(experiment);
+assert(JSON.stringify(ui.currentExperiment())===JSON.stringify(experiment),'import/export roundtrip keeps exact independent curves and request');
+assert(queued.length===0,'import and program edits never queue generation');
+f('save').click();assert(JSON.parse(localStorage.getItem(api.STORAGE_KEY)).length===1,'explicit local save persists one experiment');
+f('export').click();assert(downloads.length===1,'portable experiment export creates one file');
+assert(api.parseExperiment(await downloads[0].blob.text()).request.seed===2,'downloaded JSON preserves generation seed');
+selectTab('tab-main');await sleep(10);r=getCurrentUserRequest().reqBody;
+assert(r.trajectory_program===undefined&&r.trajectory_budget===undefined,'returning to ordinary Generate strips program and budget');
+selectTab('tab-sampler-lab');await sleep(10);
+document.getElementById('backend').value='ed_diffusers';let unsupported=false;try{getCurrentUserRequest()}catch(e){unsupported=true}
+assert(unsupported,'unsupported backend refuses lab request explicitly');document.getElementById('backend').value='ed_classic';
+document.getElementById('circuit_bend_enabled').checked=true;let conflict=false;try{getCurrentUserRequest()}catch(e){conflict=true}
+assert(conflict,'Circuit Bend and authored trajectory cannot silently combine');document.getElementById('circuit_bend_enabled').checked=false;
+const canvas=document.createElement('canvas');canvas.width=32;canvas.height=32;canvas.getContext('2d').fillRect(0,0,32,32);const png=canvas.toDataURL('image/png');
+const task={isProcessing:true},req=getCurrentUserRequest().reqBody;
+document.dispatchEvent(new CustomEvent('on_task_step',{detail:{task,reqBody:req,stepUpdate:{step:5,trajectory_observation:{completed_steps:5,next_update:6,sigma:.6,active_sampler:'euler'}}}}));
+assert(f('observation').textContent.includes('completed_steps')&&f('observation').textContent.includes('0.6'),'numerical progress is visible without an image');
+document.dispatchEvent(new CustomEvent('on_task_step',{detail:{task,reqBody:req,stepUpdate:{step:8,output:[{data:png}]}}}));await sleep(30);
+assert(f('image').querySelector('img')?.naturalWidth===32,'actual asynchronous PNG decode displays a received preview');
+assert(f('frame_label').textContent.includes('live_preview'),'live preview is labelled separately from captured solver states');
+const task2={isProcessing:true};
+document.dispatchEvent(new CustomEvent('on_task_step',{detail:{task:task2,reqBody:{...req,seed:3},stepUpdate:{step:10,output:[{data:png}]}}}));await sleep(10);
+f('cancel').click();assert(aborted.length===1&&aborted[0]===task2&&task.isProcessing,'cancel targets only the selected experiment');
+document.dispatchEvent(new CustomEvent('on_render_task_success',{detail:{task:task2,reqBody:{...req,seed:3},stepUpdate:{output:[{data:png,output_step:30}]}}}));
+assert(f('frame_label').textContent.includes('10'),'late cancelled completion cannot replace selected observations');
+f('runs').value='1';f('runs').dispatchEvent(new Event('change'));
+document.dispatchEvent(new CustomEvent('on_render_task_success',{detail:{task,reqBody:req,stepUpdate:{sampling_metadata:{source_sha256:{'trajectory_engine.py':'fixture-source-digest'},trace:[{completed_steps:5,sigma:.6}],program_sha256:'fixture-program'},output:[{data:png,output_step:5,is_intermediate:true,intermediate_representation:'denoised',sigma:.6,active_sampler:'euler'},{data:png,output_step:29,is_intermediate:true,intermediate_representation:'solver_state'},{data:png,output_step:30,intermediate_representation:'final'}]}}}));await sleep(10);
+input('frame','2');await sleep(10);assert(f('frame_label').textContent.includes('final')&&f('frame_label').textContent.includes('30'),'scrubber identifies authoritative final return');
+assert(f('observation').textContent.includes('fixture-source-digest'),'actual sampler provenance and trace reach inspector');
+f('export').click();let exported=api.parseExperiment(await downloads.at(-1).blob.text());
+assert(exported.sampling_metadata.source_sha256['trajectory_engine.py']==='fixture-source-digest','matching full request exports sampler provenance');
+document.getElementById('prompt').value='a different subject';f('export').click();exported=api.parseExperiment(await downloads.at(-1).blob.text());
+assert(exported.observations===undefined&&exported.sampling_metadata===undefined,'wrong prompt cannot inherit another experiment observations');document.getElementById('prompt').value=req.prompt;
+f('clear').click();await sleep(10);assert(!f('image').querySelector('img')&&f('frame').disabled,'clear releases preview and frame references');
+assert(task.isProcessing&&aborted.length===1,'clearing inspector leaves unselected generation tasks running');
+const bank=await(await fetch('/media/trajectory-program-presets.json')).json();assert(bank.recipes.length>=8,'original recipe bank is delivered with app');
+for(const preset of bank.recipes)api.validateProgram(preset.program,preset.evaluation.steps);
+out.dataset.status='pass';out.textContent=log.join('\n')+'\nTOTAL '+log.length+' browser assertions passed';
+}catch(error){out.dataset.status='fail';out.textContent=log.join('\n')+'\nFAIL '+(error.stack||error)}
+})();
+</script></body></html>

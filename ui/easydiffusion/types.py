@@ -1,8 +1,10 @@
-from typing import Any, List, Dict, Union
+from typing import Any, List, Dict, Union, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, validator
 from easydiffusion.trajectory_types import TrajectoryData
 from easydiffusion.circuit_bend import CircuitBendOptions
+from easydiffusion.trajectory_program import TrajectoryProgram
+from easydiffusion.trajectory_execution import TrajectoryBudget
 
 
 class GenerateImageRequest(BaseModel):
@@ -18,6 +20,8 @@ class GenerateImageRequest(BaseModel):
     output_after_step: int = None
     intermediate_representation: str = "both"
     circuit_bend: CircuitBendOptions = None
+    trajectory_program: Optional[TrajectoryProgram] = None
+    trajectory_budget: Optional[Dict[str, Any]] = None
     bend_grid: Dict[str, Any] = None
     guidance_scale: float = 7.5
     distilled_guidance_scale: float = 3.5
@@ -37,6 +41,10 @@ class GenerateImageRequest(BaseModel):
     hypernetwork_strength: float = 0
     lora_alpha: Union[float, List[float]] = 0
     tiling: str = None  # None, "x", "y", "xy"
+
+    @validator("trajectory_budget", pre=True)
+    def validate_trajectory_budget(cls, value):
+        return None if value is None else TrajectoryBudget.parse(value).to_dict()
 
 
 class FilterImageRequest(BaseModel):
@@ -79,7 +87,8 @@ class TaskData(BaseModel):
 
 
 class RenderTaskData(TaskData):
-    vram_usage_level: str = "balanced"  # or "low" or "medium"
+    vram_usage_level: str = "balanced"  # low, balanced or high
+    auto_vram_safety: bool = False  # opt-in for external API callers; UI defaults on
 
     use_face_correction: Union[str, List[str]] = None  # or "GFPGANv1.3"
     use_upscale: Union[str, List[str]] = None

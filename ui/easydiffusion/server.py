@@ -296,6 +296,14 @@ def ping_internal(session_id: str = None):
 
 def render_internal(req: dict):
     try:
+        # Validate original JSON before integer coercion or legacy conversion.
+        # An enabled experiment may not silently round dimensions or switch family.
+        if req.get("trajectory_program") is not None:
+            from easydiffusion.trajectory_execution import validate_trajectory_request
+            try:
+                validate_trajectory_request(req, app.getConfig().get("backend"))
+            except ValueError as error:
+                raise HTTPException(status_code=400, detail=str(error))
         req = convert_legacy_render_req_to_new(req)
 
         # separate out the request data into rendering and task-specific data

@@ -37,6 +37,8 @@ TASK_TEXT_MAPPING = {
     "sampler_name": "Sampler",
     "circuit_bend": "Circuit Bend",
     "bend_grid": "Bend Grid",
+    "trajectory_program": "Trajectory Program",
+    "trajectory_budget": "Trajectory Budget",
     "scheduler_name": "Scheduler",
     "width": "Width",
     "height": "Height",
@@ -276,6 +278,10 @@ def get_printable_request(
         metadata.pop("circuit_bend", None)
     if not metadata.get("bend_grid"):
         metadata.pop("bend_grid", None)
+    program = metadata.get("trajectory_program")
+    if not program or not program.get("enabled"):
+        metadata.pop("trajectory_program", None)
+        metadata.pop("trajectory_budget", None)
     if req.init_image is None and "prompt_strength" in metadata:
         del metadata["prompt_strength"]
     if task_data.use_upscale is None and "upscale_amount" in metadata:
