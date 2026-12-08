@@ -232,7 +232,7 @@ function getTaskUpdater(task, reqBody, outputContainer) {
             outputMsg.style.display = "block"
             progressBarInner.style.width = `${percent}%`
 
-            if (stepUpdate.output) {
+            if (stepUpdate.output || stepUpdate.trajectory_observation) {
                 document.dispatchEvent(
                     new CustomEvent("on_task_step", {
                         detail: {

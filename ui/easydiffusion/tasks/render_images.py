@@ -54,6 +54,17 @@ class RenderTask(Task):
         context = runtime.context
         config = app.getConfig()
 
+        # Recheck queued work on the actual worker; backend/configuration may
+        # have changed since the browser submitted it.
+        from easydiffusion.trajectory_execution import validate_trajectory_request
+        experiment = validate_trajectory_request(
+            {**self.render_request.dict(), **self.task_data.dict()},
+            getattr(backend, "__name__", config.get("backend")),
+        )
+        if experiment is not None:
+            self.task_data.stream_image_progress = False
+            log.info("Trajectory program: live numerical progress; selected image previews decode after sampling.")
+
         if config.get("block_nsfw", False):  # override if set on the server
             self.task_data.block_nsfw = True
 
@@ -73,8 +84,56 @@ class RenderTask(Task):
         task_manager.current_state = task_manager.ServerStates.LoadingModel
         model_manager.resolve_model_paths(self.models_data)
 
+        # Assess each queued job on the GPU that actually claimed it, not on
+        # the browser and not against a mutable global setting.
+        if self.task_data.auto_vram_safety:
+            from easydiffusion.vram_safety import advise_vram
+            from sdkit.utils import is_cpu_device, mem_get_info
+
+            total_vram_gb = None
+            try:
+                if not is_cpu_device(context.torch_device):
+                    _, total_bytes = mem_get_info(context.torch_device)
+                    if total_bytes and total_bytes > 0:
+                        total_vram_gb = total_bytes / 1e9
+            except Exception as exc:
+                log.warn(f"VRAM preflight could not query the active device: {exc}")
+
+            advice = advise_vram(
+                requested=self.task_data.vram_usage_level,
+                width=self.render_request.width,
+                height=self.render_request.height,
+                num_outputs=self.render_request.num_outputs,
+                model_name=str((self.models_data.model_paths or {}).get("stable-diffusion", "")),
+                total_vram_gb=total_vram_gb,
+                enabled=True,
+            )
+            if advice.risk == "high":
+                # Both safeguards can be applied without changing the image
+                # dimensions or requiring a model/backend restart.
+                self.task_data.stream_image_progress = False
+                self.task_data.enable_vae_tiling = True
+
+            if advice.recommended != advice.requested:
+                if getattr(backend, "__name__", config.get("backend")) in ("ed_classic", "ed_diffusers"):
+                    self.task_data.vram_usage_level = advice.recommended
+                    log.info(
+                        f"Auto VRAM safety: {advice.requested} -> {advice.recommended} "
+                        f"on {context.device_name}: {advice.reason}"
+                    )
+                else:
+                    # SDKit3 / Forge memory profiles are launch-time flags.
+                    # Pretending they change here would leave a risky job
+                    # running under the old profile.
+                    log.warn(
+                        f"VRAM preflight recommends {advice.recommended} instead of "
+                        f"{advice.requested} on {context.device_name}, but the "
+                        f"{getattr(backend, '__name__', config.get('backend'))} backend requires a restart to change "
+                        f"memory profile. Only live preview/VAE safeguards applied."
+                    )
+
         models_to_force_reload = []
-        if runtime.set_vram_optimizations(context) or self.has_param_changed(context, "clip_skip"):
+        if runtime.set_vram_optimizations(context, self.task_data.vram_usage_level) or self.has_param_changed(context, "clip_skip"):
             models_to_force_reload.append("stable-diffusion")
 
         model_manager.reload_models_if_necessary(context, self.models_data, models_to_force_reload)
@@ -179,7 +238,11 @@ def make_images(
                 "actual_steps": actual_steps,
                 "sampling_status": sampling_metadata.get("status", "complete"),
                 "is_intermediate": False,
-                "intermediate_representation": "final",
+                "intermediate_representation": (
+                    "retained_state" if req.trajectory_program is not None and req.trajectory_program.enabled
+                    and sampling_metadata.get("status") != "complete" else "final"
+                ),
+                "is_authoritative_final": sampling_metadata.get("status", "complete") == "complete",
             }
             for _ in final_images
         ]
@@ -187,6 +250,8 @@ def make_images(
             output.update(metadata)
 
     res["sampling_metadata"] = sampling_metadata
+    if req.trajectory_program is not None and req.trajectory_program.enabled:
+        res["trajectory_success"] = sampling_metadata.get("status") == "complete"
     res["output_step_warnings"] = getattr(context, "output_step_warnings", None) or []
 
     data_queue.put(json.dumps(res))
@@ -286,7 +351,11 @@ def generate_images_internal(
 
     callback = make_step_callback(context, req, task_data, data_queue, task_temp_images, step_callback)
 
-    req.width, req.height = map(lambda x: x - x % 8, (req.width, req.height))  # clamp to 8
+    if req.trajectory_program is not None and req.trajectory_program.enabled:
+        from easydiffusion.trajectory_execution import validate_trajectory_request
+        validate_trajectory_request({**req.dict(), **task_data.dict()}, getattr(backend, "__name__", None))
+    else:
+        req.width, req.height = map(lambda x: x - x % 8, (req.width, req.height))  # ordinary legacy behavior
 
     if req.control_image and task_data.control_filter_to_apply:
         req.controlnet_filter = task_data.control_filter_to_apply
@@ -311,6 +380,15 @@ def generate_images_internal(
 
     generate_kwargs = req.dict()
     capabilities = getattr(backend, "ed_info", {}).get("capabilities", {})
+
+    program = generate_kwargs.get("trajectory_program")
+    if program and program.get("enabled"):
+        if not capabilities.get("trajectory_program", False):
+            raise RuntimeError("The selected backend does not support trajectory programs")
+    else:
+        # Idle experiments never change a backend's ordinary request signature.
+        generate_kwargs.pop("trajectory_program", None)
+        generate_kwargs.pop("trajectory_budget", None)
 
     # Keep these request extensions away from backends that do not advertise
     # Output After Step. The fields live on the shared request model, so older
@@ -379,6 +457,8 @@ def make_step_callback(
 
         actual_steps = args[0].get("actual_steps", n_steps) if args and isinstance(args[0], dict) else n_steps
         progress = {"step": i, "step_time": step_time, "total_steps": actual_steps}
+        if req.trajectory_program is not None and req.trajectory_program.enabled and args and isinstance(args[0], dict):
+            progress["trajectory_observation"] = args[0].get("observation", {})
 
         if images is not None:
             progress["output"] = update_temp_img(images, task_temp_images)

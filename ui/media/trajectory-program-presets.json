@@ -1,0 +1,1333 @@
+{
+  "schema": "flexdiffusion-trajectory-presets/v1",
+  "experimental": true,
+  "inference_status": "not-run",
+  "evidence_note": "Authoring recipes only. No new model image inference or artistic-quality acceptance is claimed. Numerical and integration evidence are recorded separately for the exact candidate.",
+  "compatibility": {
+    "backend": "ed_classic",
+    "model_family": "sd1x",
+    "prediction_type": "epsilon",
+    "latent_format": "NCHW-4ch-down8",
+    "samplers": [
+      "euler",
+      "heun"
+    ],
+    "schedule": "one native fixed k-diffusion sigma timetable",
+    "branching": "one in-process same-model branch, primary-only convex exchange"
+  },
+  "recipes": [
+    {
+      "id": "reference-euler",
+      "name": "Reference Euler",
+      "intent": "Numerical and image comparison control: native Euler on the same schedule, with no added churn or branch.",
+      "artistic_status": "hypothesis-awaiting-model-inference",
+      "program": {
+        "version": 1,
+        "enabled": true,
+        "name": "Reference Euler",
+        "solver": "euler",
+        "handoffs": [],
+        "churn": {
+          "interpolation": "linear",
+          "points": [
+            {
+              "at": 0,
+              "value": 0
+            }
+          ]
+        },
+        "noise_scale": {
+          "interpolation": "linear",
+          "points": [
+            {
+              "at": 0,
+              "value": 1
+            }
+          ]
+        },
+        "noise_seed": 123,
+        "noise_memory": 0,
+        "branch": null
+      },
+      "evaluation": {
+        "steps": 30,
+        "generation_seeds": [
+          2,
+          3,
+          4,
+          5
+        ],
+        "width": 512,
+        "height": 512,
+        "capture_steps": [
+          5,
+          10,
+          15,
+          20,
+          25
+        ],
+        "capture_endpoint_solver_states": true
+      }
+    },
+    {
+      "id": "reference-heun",
+      "name": "Reference Heun",
+      "intent": "Numerical and image comparison control: native Heun on the same schedule, with no added churn or branch.",
+      "artistic_status": "hypothesis-awaiting-model-inference",
+      "program": {
+        "version": 1,
+        "enabled": true,
+        "name": "Reference Heun",
+        "solver": "heun",
+        "handoffs": [],
+        "churn": {
+          "interpolation": "linear",
+          "points": [
+            {
+              "at": 0,
+              "value": 0
+            }
+          ]
+        },
+        "noise_scale": {
+          "interpolation": "linear",
+          "points": [
+            {
+              "at": 0,
+              "value": 1
+            }
+          ]
+        },
+        "noise_seed": 123,
+        "noise_memory": 0,
+        "branch": null
+      },
+      "evaluation": {
+        "steps": 30,
+        "generation_seeds": [
+          2,
+          3,
+          4,
+          5
+        ],
+        "width": 512,
+        "height": 512,
+        "capture_steps": [
+          5,
+          10,
+          15,
+          20,
+          25
+        ],
+        "capture_endpoint_solver_states": true
+      }
+    },
+    {
+      "id": "contour-relay",
+      "name": "Contour relay",
+      "intent": "Test whether an Euler composition pass, Heun contour pass and brief Euler finish produce a useful contrast to either constant solver. No additional randomness is introduced.",
+      "artistic_status": "hypothesis-awaiting-model-inference",
+      "program": {
+        "version": 1,
+        "enabled": true,
+        "name": "Contour relay",
+        "solver": "euler",
+        "handoffs": [
+          {
+            "after_step": 9,
+            "solver": "heun"
+          },
+          {
+            "after_step": 23,
+            "solver": "euler"
+          }
+        ],
+        "churn": {
+          "interpolation": "linear",
+          "points": [
+            {
+              "at": 0,
+              "value": 0
+            }
+          ]
+        },
+        "noise_scale": {
+          "interpolation": "linear",
+          "points": [
+            {
+              "at": 0,
+              "value": 1
+            }
+          ]
+        },
+        "noise_seed": 123,
+        "noise_memory": 0,
+        "branch": null
+      },
+      "evaluation": {
+        "steps": 30,
+        "generation_seeds": [
+          2,
+          3,
+          4,
+          5
+        ],
+        "width": 512,
+        "height": 512,
+        "capture_steps": [
+          5,
+          10,
+          15,
+          20,
+          25
+        ],
+        "capture_endpoint_solver_states": true
+      }
+    },
+    {
+      "id": "pulse-etching",
+      "name": "Pulse etching",
+      "intent": "Test two separated, gently correlated perturbation windows, with a quiet final interval. The intended result is fine surface variation while retaining broad composition; this remains an untested artistic hypothesis.",
+      "artistic_status": "hypothesis-awaiting-model-inference",
+      "program": {
+        "version": 1,
+        "enabled": true,
+        "name": "Pulse etching",
+        "solver": "heun",
+        "handoffs": [],
+        "churn": {
+          "interpolation": "smoothstep",
+          "points": [
+            {
+              "at": 0,
+              "value": 0
+            },
+            {
+              "at": 0.35,
+              "value": 0
+            },
+            {
+              "at": 0.45,
+              "value": 3
+            },
+            {
+              "at": 0.55,
+              "value": 0
+            },
+            {
+              "at": 0.65,
+              "value": 0
+            },
+            {
+              "at": 0.75,
+              "value": 2
+            },
+            {
+              "at": 0.85,
+              "value": 0
+            },
+            {
+              "at": 1,
+              "value": 0
+            }
+          ]
+        },
+        "noise_scale": {
+          "interpolation": "linear",
+          "points": [
+            {
+              "at": 0,
+              "value": 0.6
+            }
+          ]
+        },
+        "noise_seed": 123,
+        "noise_memory": 0.85,
+        "branch": null
+      },
+      "evaluation": {
+        "steps": 30,
+        "generation_seeds": [
+          2,
+          3,
+          4,
+          5
+        ],
+        "width": 512,
+        "height": 512,
+        "capture_steps": [
+          5,
+          10,
+          15,
+          20,
+          25
+        ],
+        "capture_endpoint_solver_states": true
+      }
+    },
+    {
+      "id": "cobalt-undertow",
+      "name": "Cobalt undertow",
+      "intent": "Evolve a noisy Heun branch from the shared early composition, then inject it preferentially around the perimeter. The radial complement targets the surroundings while preserving an untouched central exchange mask; later denoising can still spread effects.",
+      "artistic_status": "hypothesis-awaiting-model-inference",
+      "program": {
+        "version": 1,
+        "enabled": true,
+        "name": "Cobalt undertow",
+        "solver": "euler",
+        "handoffs": [],
+        "churn": {
+          "interpolation": "linear",
+          "points": [
+            {
+              "at": 0,
+              "value": 0
+            }
+          ]
+        },
+        "noise_scale": {
+          "interpolation": "linear",
+          "points": [
+            {
+              "at": 0,
+              "value": 1
+            }
+          ]
+        },
+        "noise_seed": 123,
+        "noise_memory": 0,
+        "branch": {
+          "solver": "heun",
+          "handoffs": [],
+          "churn": {
+            "interpolation": "smoothstep",
+            "points": [
+              {
+                "at": 0,
+                "value": 0
+              },
+              {
+                "at": 0.25,
+                "value": 4
+              },
+              {
+                "at": 0.6,
+                "value": 4
+              },
+              {
+                "at": 0.8,
+                "value": 0
+              },
+              {
+                "at": 1,
+                "value": 0
+              }
+            ]
+          },
+          "noise_scale": {
+            "interpolation": "linear",
+            "points": [
+              {
+                "at": 0,
+                "value": 0.7
+              }
+            ]
+          },
+          "noise_seed": 223,
+          "noise_memory": 0.85,
+          "after_step": 6,
+          "exchange": {
+            "interpolation": "smoothstep",
+            "points": [
+              {
+                "at": 0,
+                "value": 0
+              },
+              {
+                "at": 0.25,
+                "value": 0
+              },
+              {
+                "at": 0.45,
+                "value": 0.15
+              },
+              {
+                "at": 0.7,
+                "value": 0.35
+              },
+              {
+                "at": 1,
+                "value": 0.15
+              }
+            ]
+          },
+          "mask": {
+            "kind": "radial",
+            "axis": "x",
+            "start": 0.25,
+            "end": 0.75,
+            "center_x": 0.5,
+            "center_y": 0.5,
+            "radius": 0.24,
+            "feather": 0.22,
+            "invert": true
+          }
+        }
+      },
+      "evaluation": {
+        "steps": 30,
+        "generation_seeds": [
+          2,
+          3,
+          4,
+          5
+        ],
+        "width": 512,
+        "height": 512,
+        "capture_steps": [
+          5,
+          10,
+          15,
+          20,
+          25
+        ],
+        "capture_endpoint_solver_states": true
+      }
+    },
+    {
+      "id": "split-horizon",
+      "name": "Split horizon",
+      "intent": "Compare late development on the lower and upper parts of one shared composition, using a soft vertical exchange ramp and a held-noise branch. This is a same-latent operation, not separately prompted regions.",
+      "artistic_status": "hypothesis-awaiting-model-inference",
+      "program": {
+        "version": 1,
+        "enabled": true,
+        "name": "Split horizon",
+        "solver": "euler",
+        "handoffs": [],
+        "churn": {
+          "interpolation": "linear",
+          "points": [
+            {
+              "at": 0,
+              "value": 0
+            }
+          ]
+        },
+        "noise_scale": {
+          "interpolation": "linear",
+          "points": [
+            {
+              "at": 0,
+              "value": 1
+            }
+          ]
+        },
+        "noise_seed": 123,
+        "noise_memory": 0,
+        "branch": {
+          "solver": "heun",
+          "handoffs": [],
+          "churn": {
+            "interpolation": "smoothstep",
+            "points": [
+              {
+                "at": 0,
+                "value": 0
+              },
+              {
+                "at": 0.35,
+                "value": 6
+              },
+              {
+                "at": 0.65,
+                "value": 3
+              },
+              {
+                "at": 0.9,
+                "value": 0
+              },
+              {
+                "at": 1,
+                "value": 0
+              }
+            ]
+          },
+          "noise_scale": {
+            "interpolation": "linear",
+            "points": [
+              {
+                "at": 0,
+                "value": 0.6
+              }
+            ]
+          },
+          "noise_seed": 321,
+          "noise_memory": 1,
+          "after_step": 10,
+          "exchange": {
+            "interpolation": "smoothstep",
+            "points": [
+              {
+                "at": 0,
+                "value": 0
+              },
+              {
+                "at": 0.35,
+                "value": 0
+              },
+              {
+                "at": 0.6,
+                "value": 0.65
+              },
+              {
+                "at": 1,
+                "value": 0.15
+              }
+            ]
+          },
+          "mask": {
+            "kind": "linear",
+            "axis": "y",
+            "start": 0.35,
+            "end": 0.65,
+            "center_x": 0.5,
+            "center_y": 0.5,
+            "radius": 0.35,
+            "feather": 0.15,
+            "invert": false
+          }
+        }
+      },
+      "evaluation": {
+        "steps": 30,
+        "generation_seeds": [
+          2,
+          3,
+          4,
+          5
+        ],
+        "width": 512,
+        "height": 512,
+        "capture_steps": [
+          5,
+          10,
+          15,
+          20,
+          25
+        ],
+        "capture_endpoint_solver_states": true
+      }
+    },
+    {
+      "id": "core-bloom",
+      "name": "Core bloom",
+      "intent": "Perturb a branch shortly after the shared start and gradually admit its central detail through a feathered disk. Test for a different local centre of attention without replacing the initial seed or canvas.",
+      "artistic_status": "hypothesis-awaiting-model-inference",
+      "program": {
+        "version": 1,
+        "enabled": true,
+        "name": "Core bloom",
+        "solver": "heun",
+        "handoffs": [],
+        "churn": {
+          "interpolation": "linear",
+          "points": [
+            {
+              "at": 0,
+              "value": 0
+            }
+          ]
+        },
+        "noise_scale": {
+          "interpolation": "linear",
+          "points": [
+            {
+              "at": 0,
+              "value": 1
+            }
+          ]
+        },
+        "noise_seed": 123,
+        "noise_memory": 0,
+        "branch": {
+          "solver": "euler",
+          "handoffs": [],
+          "churn": {
+            "interpolation": "smoothstep",
+            "points": [
+              {
+                "at": 0,
+                "value": 0
+              },
+              {
+                "at": 0.15,
+                "value": 8
+              },
+              {
+                "at": 0.45,
+                "value": 5
+              },
+              {
+                "at": 0.7,
+                "value": 0
+              },
+              {
+                "at": 1,
+                "value": 0
+              }
+            ]
+          },
+          "noise_scale": {
+            "interpolation": "linear",
+            "points": [
+              {
+                "at": 0,
+                "value": 0.75
+              }
+            ]
+          },
+          "noise_seed": 456,
+          "noise_memory": 0.65,
+          "after_step": 3,
+          "exchange": {
+            "interpolation": "smoothstep",
+            "points": [
+              {
+                "at": 0,
+                "value": 0
+              },
+              {
+                "at": 0.15,
+                "value": 0
+              },
+              {
+                "at": 0.45,
+                "value": 0.45
+              },
+              {
+                "at": 0.75,
+                "value": 0.35
+              },
+              {
+                "at": 1,
+                "value": 0.2
+              }
+            ]
+          },
+          "mask": {
+            "kind": "radial",
+            "axis": "x",
+            "start": 0.25,
+            "end": 0.75,
+            "center_x": 0.5,
+            "center_y": 0.5,
+            "radius": 0.18,
+            "feather": 0.25,
+            "invert": false
+          }
+        }
+      },
+      "evaluation": {
+        "steps": 30,
+        "generation_seeds": [
+          2,
+          3,
+          4,
+          5
+        ],
+        "width": 512,
+        "height": 512,
+        "capture_steps": [
+          5,
+          10,
+          15,
+          20,
+          25
+        ],
+        "capture_endpoint_solver_states": true
+      }
+    },
+    {
+      "id": "edge-afterimage",
+      "name": "Edge afterimage",
+      "intent": "Fork after the first structure has formed, then introduce correlated peripheral deviations during the middle-late trajectory. Test for outlines or environmental afterimages; the mask does not guarantee final pixel locality.",
+      "artistic_status": "hypothesis-awaiting-model-inference",
+      "program": {
+        "version": 1,
+        "enabled": true,
+        "name": "Edge afterimage",
+        "solver": "heun",
+        "handoffs": [],
+        "churn": {
+          "interpolation": "linear",
+          "points": [
+            {
+              "at": 0,
+              "value": 0
+            }
+          ]
+        },
+        "noise_scale": {
+          "interpolation": "linear",
+          "points": [
+            {
+              "at": 0,
+              "value": 1
+            }
+          ]
+        },
+        "noise_seed": 123,
+        "noise_memory": 0,
+        "branch": {
+          "solver": "euler",
+          "handoffs": [],
+          "churn": {
+            "interpolation": "smoothstep",
+            "points": [
+              {
+                "at": 0,
+                "value": 0
+              },
+              {
+                "at": 0.4,
+                "value": 0
+              },
+              {
+                "at": 0.55,
+                "value": 5
+              },
+              {
+                "at": 0.7,
+                "value": 3
+              },
+              {
+                "at": 0.85,
+                "value": 0
+              },
+              {
+                "at": 1,
+                "value": 0
+              }
+            ]
+          },
+          "noise_scale": {
+            "interpolation": "linear",
+            "points": [
+              {
+                "at": 0,
+                "value": 0.55
+              }
+            ]
+          },
+          "noise_seed": 314,
+          "noise_memory": 1,
+          "after_step": 12,
+          "exchange": {
+            "interpolation": "smoothstep",
+            "points": [
+              {
+                "at": 0,
+                "value": 0
+              },
+              {
+                "at": 0.45,
+                "value": 0
+              },
+              {
+                "at": 0.65,
+                "value": 0.45
+              },
+              {
+                "at": 0.9,
+                "value": 0.1
+              },
+              {
+                "at": 1,
+                "value": 0.05
+              }
+            ]
+          },
+          "mask": {
+            "kind": "radial",
+            "axis": "x",
+            "start": 0.25,
+            "end": 0.75,
+            "center_x": 0.5,
+            "center_y": 0.5,
+            "radius": 0.3,
+            "feather": 0.15,
+            "invert": true
+          }
+        }
+      },
+      "evaluation": {
+        "steps": 30,
+        "generation_seeds": [
+          2,
+          3,
+          4,
+          5
+        ],
+        "width": 512,
+        "height": 512,
+        "capture_steps": [
+          5,
+          10,
+          15,
+          20,
+          25
+        ],
+        "capture_endpoint_solver_states": true
+      }
+    },
+    {
+      "id": "glass-seam",
+      "name": "Glass seam",
+      "intent": "Inject a differently evolved branch through a narrow feathered vertical band. The seam is a precise latent-grid experiment; evaluate whether semantic continuity survives instead of assuming it does.",
+      "artistic_status": "hypothesis-awaiting-model-inference",
+      "program": {
+        "version": 1,
+        "enabled": true,
+        "name": "Glass seam",
+        "solver": "euler",
+        "handoffs": [],
+        "churn": {
+          "interpolation": "linear",
+          "points": [
+            {
+              "at": 0,
+              "value": 0
+            }
+          ]
+        },
+        "noise_scale": {
+          "interpolation": "linear",
+          "points": [
+            {
+              "at": 0,
+              "value": 1
+            }
+          ]
+        },
+        "noise_seed": 123,
+        "noise_memory": 0,
+        "branch": {
+          "solver": "heun",
+          "handoffs": [],
+          "churn": {
+            "interpolation": "smoothstep",
+            "points": [
+              {
+                "at": 0,
+                "value": 0
+              },
+              {
+                "at": 0.35,
+                "value": 8
+              },
+              {
+                "at": 0.65,
+                "value": 4
+              },
+              {
+                "at": 0.85,
+                "value": 0
+              },
+              {
+                "at": 1,
+                "value": 0
+              }
+            ]
+          },
+          "noise_scale": {
+            "interpolation": "linear",
+            "points": [
+              {
+                "at": 0,
+                "value": 0.8
+              }
+            ]
+          },
+          "noise_seed": 777,
+          "noise_memory": 0.4,
+          "after_step": 9,
+          "exchange": {
+            "interpolation": "smoothstep",
+            "points": [
+              {
+                "at": 0,
+                "value": 0
+              },
+              {
+                "at": 0.3,
+                "value": 0
+              },
+              {
+                "at": 0.5,
+                "value": 0.7
+              },
+              {
+                "at": 0.75,
+                "value": 0.3
+              },
+              {
+                "at": 1,
+                "value": 0
+              }
+            ]
+          },
+          "mask": {
+            "kind": "band",
+            "axis": "x",
+            "start": 0.46,
+            "end": 0.54,
+            "center_x": 0.5,
+            "center_y": 0.5,
+            "radius": 0.35,
+            "feather": 0.08,
+            "invert": false
+          }
+        }
+      },
+      "evaluation": {
+        "steps": 30,
+        "generation_seeds": [
+          2,
+          3,
+          4,
+          5
+        ],
+        "width": 512,
+        "height": 512,
+        "capture_steps": [
+          5,
+          10,
+          15,
+          20,
+          25
+        ],
+        "capture_endpoint_solver_states": true
+      }
+    },
+    {
+      "id": "strata-current",
+      "name": "Strata current",
+      "intent": "A horizontal region gradually adopts a correlated branch while both paths hand off to Heun at different completed boundaries. Test layered surface structure and compare with a no-handoff ablation.",
+      "artistic_status": "hypothesis-awaiting-model-inference",
+      "program": {
+        "version": 1,
+        "enabled": true,
+        "name": "Strata current",
+        "solver": "euler",
+        "handoffs": [
+          {
+            "after_step": 12,
+            "solver": "heun"
+          }
+        ],
+        "churn": {
+          "interpolation": "linear",
+          "points": [
+            {
+              "at": 0,
+              "value": 0
+            }
+          ]
+        },
+        "noise_scale": {
+          "interpolation": "linear",
+          "points": [
+            {
+              "at": 0,
+              "value": 1
+            }
+          ]
+        },
+        "noise_seed": 123,
+        "noise_memory": 0,
+        "branch": {
+          "solver": "euler",
+          "handoffs": [
+            {
+              "after_step": 21,
+              "solver": "heun"
+            }
+          ],
+          "churn": {
+            "interpolation": "smoothstep",
+            "points": [
+              {
+                "at": 0,
+                "value": 0
+              },
+              {
+                "at": 0.2,
+                "value": 3
+              },
+              {
+                "at": 0.55,
+                "value": 3
+              },
+              {
+                "at": 0.8,
+                "value": 0
+              },
+              {
+                "at": 1,
+                "value": 0
+              }
+            ]
+          },
+          "noise_scale": {
+            "interpolation": "linear",
+            "points": [
+              {
+                "at": 0,
+                "value": 0.7
+              }
+            ]
+          },
+          "noise_seed": 808,
+          "noise_memory": 0.95,
+          "after_step": 6,
+          "exchange": {
+            "interpolation": "smoothstep",
+            "points": [
+              {
+                "at": 0,
+                "value": 0
+              },
+              {
+                "at": 0.25,
+                "value": 0.1
+              },
+              {
+                "at": 0.6,
+                "value": 0.45
+              },
+              {
+                "at": 1,
+                "value": 0.75
+              }
+            ]
+          },
+          "mask": {
+            "kind": "band",
+            "axis": "y",
+            "start": 0.35,
+            "end": 0.65,
+            "center_x": 0.5,
+            "center_y": 0.5,
+            "radius": 0.35,
+            "feather": 0.1,
+            "invert": false
+          }
+        }
+      },
+      "evaluation": {
+        "steps": 30,
+        "generation_seeds": [
+          2,
+          3,
+          4,
+          5
+        ],
+        "width": 512,
+        "height": 512,
+        "capture_steps": [
+          5,
+          10,
+          15,
+          20,
+          25
+        ],
+        "capture_endpoint_solver_states": true
+      }
+    },
+    {
+      "id": "echo-return",
+      "name": "Echo return",
+      "intent": "Preserve an independent quiet branch from the actual step-4 state, disturb the primary in mid-flight, then gradually exchange back toward the quiet continuation. This compares a shared prefix and divergent futures without loading a saved latent.",
+      "artistic_status": "hypothesis-awaiting-model-inference",
+      "program": {
+        "version": 1,
+        "enabled": true,
+        "name": "Echo return",
+        "solver": "euler",
+        "handoffs": [],
+        "churn": {
+          "interpolation": "smoothstep",
+          "points": [
+            {
+              "at": 0,
+              "value": 0
+            },
+            {
+              "at": 0.15,
+              "value": 0
+            },
+            {
+              "at": 0.25,
+              "value": 6
+            },
+            {
+              "at": 0.5,
+              "value": 3
+            },
+            {
+              "at": 0.7,
+              "value": 0
+            },
+            {
+              "at": 1,
+              "value": 0
+            }
+          ]
+        },
+        "noise_scale": {
+          "interpolation": "linear",
+          "points": [
+            {
+              "at": 0,
+              "value": 0.7
+            }
+          ]
+        },
+        "noise_seed": 123,
+        "noise_memory": 0.5,
+        "branch": {
+          "solver": "heun",
+          "handoffs": [],
+          "churn": {
+            "interpolation": "linear",
+            "points": [
+              {
+                "at": 0,
+                "value": 0
+              }
+            ]
+          },
+          "noise_scale": {
+            "interpolation": "linear",
+            "points": [
+              {
+                "at": 0,
+                "value": 1
+              }
+            ]
+          },
+          "noise_seed": 919,
+          "noise_memory": 0,
+          "after_step": 4,
+          "exchange": {
+            "interpolation": "smoothstep",
+            "points": [
+              {
+                "at": 0,
+                "value": 0
+              },
+              {
+                "at": 0.45,
+                "value": 0
+              },
+              {
+                "at": 0.75,
+                "value": 0.35
+              },
+              {
+                "at": 1,
+                "value": 0.8
+              }
+            ]
+          },
+          "mask": {
+            "kind": "uniform",
+            "axis": "x",
+            "start": 0.25,
+            "end": 0.75,
+            "center_x": 0.5,
+            "center_y": 0.5,
+            "radius": 0.35,
+            "feather": 0.15,
+            "invert": false
+          }
+        }
+      },
+      "evaluation": {
+        "steps": 30,
+        "generation_seeds": [
+          2,
+          3,
+          4,
+          5
+        ],
+        "width": 512,
+        "height": 512,
+        "capture_steps": [
+          5,
+          10,
+          15,
+          20,
+          25
+        ],
+        "capture_endpoint_solver_states": true
+      }
+    },
+    {
+      "id": "tidal-diptych",
+      "name": "Tidal diptych",
+      "intent": "Alternate three explicit exchange pulses across a soft left-right transition while each path changes integration method at different boundaries. Inspect each pulse separately to distinguish purposeful variation from numerical failure.",
+      "artistic_status": "hypothesis-awaiting-model-inference",
+      "program": {
+        "version": 1,
+        "enabled": true,
+        "name": "Tidal diptych",
+        "solver": "heun",
+        "handoffs": [
+          {
+            "after_step": 10,
+            "solver": "euler"
+          },
+          {
+            "after_step": 22,
+            "solver": "heun"
+          }
+        ],
+        "churn": {
+          "interpolation": "linear",
+          "points": [
+            {
+              "at": 0,
+              "value": 0
+            }
+          ]
+        },
+        "noise_scale": {
+          "interpolation": "linear",
+          "points": [
+            {
+              "at": 0,
+              "value": 1
+            }
+          ]
+        },
+        "noise_seed": 123,
+        "noise_memory": 0,
+        "branch": {
+          "solver": "euler",
+          "handoffs": [
+            {
+              "after_step": 18,
+              "solver": "heun"
+            }
+          ],
+          "churn": {
+            "interpolation": "smoothstep",
+            "points": [
+              {
+                "at": 0,
+                "value": 0
+              },
+              {
+                "at": 0.3,
+                "value": 4
+              },
+              {
+                "at": 0.65,
+                "value": 2
+              },
+              {
+                "at": 0.85,
+                "value": 0
+              },
+              {
+                "at": 1,
+                "value": 0
+              }
+            ]
+          },
+          "noise_scale": {
+            "interpolation": "linear",
+            "points": [
+              {
+                "at": 0,
+                "value": 0.65
+              }
+            ]
+          },
+          "noise_seed": 1001,
+          "noise_memory": 0.7,
+          "after_step": 8,
+          "exchange": {
+            "interpolation": "hold",
+            "points": [
+              {
+                "at": 0,
+                "value": 0
+              },
+              {
+                "at": 0.35,
+                "value": 0.5
+              },
+              {
+                "at": 0.45,
+                "value": 0
+              },
+              {
+                "at": 0.55,
+                "value": 0.65
+              },
+              {
+                "at": 0.65,
+                "value": 0
+              },
+              {
+                "at": 0.75,
+                "value": 0.4
+              },
+              {
+                "at": 0.85,
+                "value": 0
+              },
+              {
+                "at": 1,
+                "value": 0
+              }
+            ]
+          },
+          "mask": {
+            "kind": "linear",
+            "axis": "x",
+            "start": 0.42,
+            "end": 0.58,
+            "center_x": 0.5,
+            "center_y": 0.5,
+            "radius": 0.35,
+            "feather": 0.15,
+            "invert": false
+          }
+        }
+      },
+      "evaluation": {
+        "steps": 30,
+        "generation_seeds": [
+          2,
+          3,
+          4,
+          5
+        ],
+        "width": 512,
+        "height": 512,
+        "capture_steps": [
+          5,
+          10,
+          15,
+          20,
+          25
+        ],
+        "capture_endpoint_solver_states": true
+      }
+    }
+  ]
+}

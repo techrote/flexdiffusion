@@ -27,6 +27,7 @@ ed_info = {
         "output_after_step": True,
         "output_step_representations": True,
         "circuit_bend": True,
+        "trajectory_program": True,
     },
 }
 

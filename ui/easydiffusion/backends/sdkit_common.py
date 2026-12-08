@@ -85,7 +85,7 @@ def set_options(context, **kwargs):
             opts[key] = kwargs[key]
 
 
-def _decode_output_step_snapshots(context, collector):
+def _decode_output_step_snapshots(context, collector, cancellable=False):
     """Decode owned CPU snapshots sequentially after denoising has finished."""
     output_format = opts.get("output_format", "jpeg")
     output_quality = opts.get("output_quality", 75)
@@ -94,6 +94,10 @@ def _decode_output_step_snapshots(context, collector):
 
     gc(context)
     for completed_step, representation, cpu_samples in collector.pop_snapshots():
+        if cancellable and context.stop_processing:
+            context.sampling_metadata["status"] = "cancelled"
+            context.output_step_warnings.append("Trajectory preview decoding cancelled")
+            break
         device_samples = None
         try:
             device_samples = cpu_samples.to(context.torch_device)
@@ -143,6 +147,14 @@ def generate_images(
     context.output_step_results = []
     context.sampling_metadata = {}
     context.output_step_warnings = []
+    program_data = req.pop("trajectory_program", None)
+    budget_data = req.pop("trajectory_budget", None)
+    from easydiffusion.trajectory_execution import validate_trajectory_request
+    experiment = validate_trajectory_request(
+        {**req, "trajectory_program": program_data, "trajectory_budget": budget_data, "trajectory": trajectory},
+        "ed_diffusers" if context.test_diffusers else "ed_classic",
+    )
+    program, budget, execution_plan = experiment if experiment is not None else (None, None, None)
     bend_data = req.pop("circuit_bend", None)
     grid_metadata = req.pop("bend_grid", None)
     bend = CircuitBendOptions.parse_obj(bend_data or {})
@@ -220,36 +232,46 @@ def generate_images(
             callback,
             trajectory_recorder=trajectory_recorder,
             output_step_collector=output_step_collector,
+            trajectory_program_enabled=program is not None,
         )
 
         adapter_enabled = not context.test_diffusers and req.get("init_image") is None and (
-            output_step_collector is not None or bend.active
+            output_step_collector is not None or bend.active or program is not None
             or req.get("sampler_name") in LDM_SAMPLERS | UNIPC_SAMPLERS
         )
-        with sampling_session(context, output_step_collector, bend, enabled=adapter_enabled):
+        with sampling_session(context, output_step_collector, bend, enabled=adapter_enabled,
+                              program=program, budget=budget, execution_plan=execution_plan):
             images = generate_images(context, callback=callback, **req)
 
         trajectory_status = "complete"
 
     except (UserInitiatedStop, ExperimentalSamplingStopped) as error:
         trajectory_status = "interrupted"
+        from easydiffusion.trajectory_engine import TrajectoryCancelled, TrajectoryProgramStopped
+        program_stopped = isinstance(error, TrajectoryProgramStopped)
+        program_cancelled = isinstance(error, TrajectoryCancelled) or (program is not None and isinstance(error, UserInitiatedStop))
         if isinstance(error, ExperimentalSamplingStopped):
             context.partial_x_samples = error.latent
             context.sampling_metadata["completed_steps"] = error.completed_steps
             context.output_step_warnings.append(str(error))
-        context.sampling_metadata["status"] = "interrupted"
+        context.sampling_metadata["status"] = (
+            "cancelled" if program_cancelled else "stopped" if program_stopped else "interrupted"
+        )
         partial_x_samples = getattr(context, "partial_x_samples", None)
         images = []
-        if partial_x_samples is not None:
+        if partial_x_samples is not None and not program_cancelled:
             if context.test_diffusers:
                 images = diffusers_latent_samples_to_images(context, partial_x_samples)
             else:
                 images = latent_samples_to_images(context, partial_x_samples)
     finally:
         # Decode after denoising, including finite observations from a stopped experiment.
-        if output_step_collector is not None and trajectory_status in {"complete", "interrupted"}:
+        if (output_step_collector is not None and trajectory_status in {"complete", "interrupted"}
+                and not (program is not None and context.sampling_metadata.get("status") == "cancelled")):
             try:
-                context.output_step_results = _decode_output_step_snapshots(context, output_step_collector)
+                context.output_step_results = _decode_output_step_snapshots(
+                    context, output_step_collector, cancellable=program is not None
+                )
             except Exception as error:
                 context.output_step_results = []
                 warning = f"Intermediate decode failed: {type(error).__name__}: {error}"
@@ -362,7 +384,8 @@ def list_controlnet_filters():
     return cn_filters
 
 
-def make_step_callback(context, callback, trajectory_recorder=None, output_step_collector=None):
+def make_step_callback(context, callback, trajectory_recorder=None, output_step_collector=None,
+                       trajectory_program_enabled=False):
     capture_failed = False
     output_step_capture_failed = False
 
@@ -398,6 +421,7 @@ def make_step_callback(context, callback, trajectory_recorder=None, output_step_
 
         live_preview_requested = (
             stream_image_progress
+            and not trajectory_program_enabled
             and stream_image_progress_interval > 0
             and i % stream_image_progress_interval == 0
         )
